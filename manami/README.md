@@ -35,6 +35,22 @@ cargo test
 `openai/...` を書いた `config.json` は、起動のときに理由を示して止まる。
 `auth.json` に残った古い API キーは読まず、起動のときに消す。
 
+### Discord から切り替える（`/model`、`/effort`）
+
+まなみ自身のモデルと effort（`config.json` の `model` と `effort`、主の会話のターンが使うもの）は、Discord のスラッシュコマンドで切り替える。
+誰でも使える（許可はロールの判定だけ）。引数なしで実行すると、いまの値を答える。
+
+| コマンド | 選べるもの |
+| --- | --- |
+| `/model` | `luna`（`openai-codex/gpt-5.6-luna`）、`terra`（`openai-codex/gpt-5.6-terra`）、`hydrogen`（`antigravity-cli/gemini-4-hydrogen`）、`neon`（`antigravity-cli/gemini-4-neon`） |
+| `/effort` | いまのモデルが受け付ける値（router のカタログどおり。Codex は `off`、`low`、`medium`、`high`、`xhigh`、`max`、Antigravity は `low` から `xhigh` まで） |
+
+- 変更は `config.json` の `model` と `effort` だけを書き換えて保存し、再起動なしで次のターンから効く。再起動しても残る。
+- Discord が出す `/effort` の選択肢は起動のときに固定されるので、4つのモデルが受け付ける値をすべて並べる。いまのモデルが受け付けない値は、実行のときに断って、選べる値を答える。
+- `/model` でモデルを変えたとき、いまの effort が新しいモデルで無効なら、新しいモデルの既定に戻す（カタログの既定があればそれ、なければ `medium`）。
+- その provider のログインがまだのモデルは選べない。断って、実行する `manami login codex` か `manami login antigravity-cli` を答える。ログインしたあとはサービスを再起動する。
+- `config.json` の `model` を、ログインしていない provider のまま起動すると、そのモデルのターンは失敗する（起動のログに `manami login` の案内が出る）。
+
 ログインは画面のない ssh 先でも通る。URL が標準出力に出るので、手元のブラウザで開き、戻ってきた値を端末に貼る。
 どれも、終わったらサービスを再起動する（`systemctl --user restart manami`）。動いているサービスは `auth.json` を起動のときにしか読まない。
 

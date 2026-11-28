@@ -3,10 +3,11 @@
 //!
 //! Conversations: the main one (the owners' DMs and their mentions in servers that are not public) on a thread kept
 //! in the setting `MAIN_KEY`, and one per channel of the public servers (`thread::ensure_channel`, the channel's
-//! tool list from ioti-discord). Every turn runs with the same model and SOUL.md.
+//! tool list from ioti-discord). Every turn runs with the same model and SOUL.md; `/model` and `/effort` change the
+//! model and the effort between turns (`switch`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::Context as _;
 use ioti_core::{Core, Setup, TurnSetup, roles, thread};
@@ -58,7 +59,7 @@ fn default_tools() -> Vec<String> {
 
 impl Config {
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
-        let path = dir.join("config.json");
+        let path = Self::path(dir);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {} (see infra/udasaba/config.example.json)", path.display()))?;
         let config: Self =
@@ -84,13 +85,20 @@ impl Config {
         Ok(())
     }
 
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("config.json")
+    }
+
     fn soul(&self, core: &Core) -> PathBuf {
         core.data_dir.join("SOUL.md")
     }
 }
 
-struct Host {
-    config: Config,
+/// The settings the turns read, shared with the slash commands that change them (`switch`).
+pub type Shared = Arc<RwLock<Config>>;
+
+pub(crate) struct Host {
+    pub(crate) config: Shared,
 }
 
 /// Puts the host on a new Core: Discord's entrance, the conversations, the input hook, the Discord settings, and
@@ -110,6 +118,10 @@ pub fn register(core: &Arc<Core>, config: Config) {
     }
     ioti_discord::register(core, Arc::new(Connections));
     crate::commands::register(core, &config);
+    let config = Arc::new(RwLock::new(config));
+    if let Err(e) = crate::switch::register(core, config.clone()) {
+        tracing::warn!("/model and /effort: {e:#}");
+    }
     core.set_setup(Arc::new(Host { config })).expect("a new Core");
 }
 
@@ -124,7 +136,7 @@ fn main_thread(core: &Core) -> anyhow::Result<i64> {
 
 impl Setup for Host {
     fn turn(&self, core: &Core, _thread_id: i64) -> anyhow::Result<TurnSetup> {
-        let c = &self.config;
+        let c = &self.config.read().unwrap();
         Ok(TurnSetup {
             name: c.name.clone(),
             title: String::new(),

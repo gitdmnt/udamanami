@@ -13,6 +13,7 @@
 mod commands;
 mod host;
 mod login;
+mod switch;
 
 // Ported as they were from the old serenity bot; kept as they were, so left out of clippy's style checks.
 #[allow(clippy::all, dead_code)]
