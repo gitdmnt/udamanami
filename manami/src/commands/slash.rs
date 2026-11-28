@@ -33,8 +33,6 @@ pub(super) const USAGES: &[(&str, &str)] = &[
     ("/channel <channel>", "代筆先のチャンネルを指定するよ！"),
     ("/cclemon <opponent>", "CCレモンをするよ！"),
     ("/imakita [minutes]", "今北産業"),
-    ("/summarize", "直近の会話を要約して記憶する"),
-    ("/fetch [count]", "覚えているのより古いメッセージを取得するよ！"),
     ("/model [name]", "まなみのモデルを変える"),
     ("/effort [level]", "まなみの reasoning effort を変える"),
 ];
