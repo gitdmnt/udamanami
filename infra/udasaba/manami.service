@@ -1,0 +1,13 @@
+[Unit]
+Description=うだまなみ (Discord bot on ioti-core)
+
+[Service]
+ExecStart=%h/.local/bin/manami run
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=10
+# Turns write only in the data directory (~/.local/share/udamanami) and their working directory under it.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

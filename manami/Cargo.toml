@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "うだまなみ on ioti-core: the Discord bot as a host of ioti-core, without Tauri"
 
+# Its own workspace: the root one builds on CI, where ioti-core is not.
+[workspace]
+
 # ioti-core is a sibling checkout (`../ioti-core` next to this repository), not yet on GitHub.
 [dependencies]
 ioti-core = { path = "../../ioti-core/core" }
