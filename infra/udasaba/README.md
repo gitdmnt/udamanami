@@ -11,13 +11,13 @@ ioti-core の上で動くまなみ（`manami/`）を、udasaba（自宅の Debia
 | ユニット | `~/.config/systemd/user/manami.service`（`manami.service` の写し） |
 | データ | `~/.local/share/udamanami/`（`harness.db`、`config.json`、`SOUL.md`、`auth.json`） |
 | 資格情報 | `~/.local/share/udamanami/auth.json`（権限 0600。macOS 以外では Keychain を使わない） |
-| ビルド用のソース | `~/src/udamanami` と `~/src/ioti-core`（隣り合わせに置く） |
+| ビルド用のソース | `~/src/udamanami`（ioti-core は cargo が GitHub から取得する） |
 
 `ai` アカウントは linger が有効なので、ログインしていなくてもサービスは動き続ける。
 
 ## 配置と更新
 
-Mac で、このリポジトリと ioti-core が隣り合わせにある状態（`~/programs/udamanami` と `~/programs/ioti-core`）から実行する。
+Mac で、このリポジトリのチェックアウトから実行する。
 
 ```sh
 infra/udasaba/deploy.sh

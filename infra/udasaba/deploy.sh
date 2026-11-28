@@ -3,7 +3,7 @@
 #
 #   infra/udasaba/deploy.sh
 #
-# 1. Sends this repository and ioti-core (a sibling checkout; IOTI_CORE overrides) to ~/src on udasaba with tar
+# 1. Sends this repository to ~/src on udasaba with tar
 #    (udasaba has no rsync). Build output, .git and node_modules stay behind.
 # 2. Builds manami (its own cargo workspace) in a rootless podman container of the Rust image on Debian 13, so the binary links against udasaba's
 #    glibc and udasaba needs no toolchain. The cargo registry and target/ stay between builds.
@@ -12,10 +12,7 @@ set -euo pipefail
 
 HOST=${HOST:-udasaba-ai}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-IOTI_CORE=${IOTI_CORE:-$REPO/../ioti-core}
 IMAGE=${IMAGE:-docker.io/library/rust:1-trixie}
-
-[ -f "$IOTI_CORE/core/Cargo.toml" ] || { echo "ioti-core not found at $IOTI_CORE (set IOTI_CORE)" >&2; exit 1; }
 
 send() { # <local dir> <remote dir under ~/src>
   COPYFILE_DISABLE=1 tar -C "$1" -czf - \
@@ -26,7 +23,6 @@ send() { # <local dir> <remote dir under ~/src>
 
 echo "sending sources"
 send "$REPO" udamanami
-send "$IOTI_CORE" ioti-core
 
 echo "building on $HOST"
 ssh "$HOST" bash -s -- "$IMAGE" <<'EOF'

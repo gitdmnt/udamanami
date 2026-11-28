@@ -7,11 +7,11 @@ description = "うだまなみ on ioti-core: the Discord bot as a host of ioti-c
 # Its own workspace: the root one builds on CI, where ioti-core is not.
 [workspace]
 
-# ioti-core is a sibling checkout (`../ioti-core` next to this repository), not yet on GitHub.
+# ioti-core is pinned to a commit of https://github.com/gitdmnt/ioti-core.
 [dependencies]
-ioti-core = { path = "../../ioti-core/core" }
-ioti-discord = { path = "../../ioti-core/discord" }
-ioti-router = { path = "../../ioti-core/router" }
+ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "f217ba046a2798af84e70e399b14e28f267ee3af" }
+ioti-discord = { git = "https://github.com/gitdmnt/ioti-core", rev = "f217ba046a2798af84e70e399b14e28f267ee3af" }
+ioti-router = { git = "https://github.com/gitdmnt/ioti-core", rev = "f217ba046a2798af84e70e399b14e28f267ee3af" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -29,5 +29,5 @@ rand_distr = "0.5.1"
 strum = { version = "0.27.1", features = ["derive"] }
 
 [dev-dependencies]
-ioti-core = { path = "../../ioti-core/core", features = ["testutil"] }
+ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "f217ba046a2798af84e70e399b14e28f267ee3af", features = ["testutil"] }
 tempfile = "3"
