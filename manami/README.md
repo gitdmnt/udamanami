@@ -69,8 +69,13 @@ cargo test
 | `/isprime` | `n` |
 | `/bf` | `code`、`input` |
 | `/ping`、`/help` | なし |
+| `/calcsay` | `expr`（数式）。結果を代筆先に送る |
+| `/channel` | `channel`（代筆先のチャンネル）。DM の代筆と `/calcsay` の送り先 |
+| `/cclemon` | `opponent`（対戦相手）。サーバーのチャンネルで、ボタンの2人対戦 |
 
 - 変数は全ユーザー共有で、ホストの DB（`harness.db` の設定 `manami_vars`）に、値と作成者の表示名を保存する。旧 D1 のデータの移行はしていない。
+- DM の代筆は、DM が `!` で始まらなければ代筆先（`/channel` か `!channel`、なければ `config.json` の `default_channel`）に転送する。ioti-core の入力フック（`platform::InputHook`）で足りるので、ioti-discord への追加は要らない。
+- `/cclemon` は旧 `!cclemon` と同じ規則。毎ターンの技はボタンで選び、押した本人にだけ答える。15 秒で決まらなければ、選んだ側の勝ち（どちらも選ばなければ引き分け）で、ボタンを外す。旧の embed は文字にし、ボタンのメッセージは消さずにボタンだけ外す。対戦はメモリ上にあり、再起動すると続けられない。
 - ioti-discord のホストコマンドは文字列の引数だけなので、旧コマンドが Discord に任せていた整数の検証（`/dice` と `/isprime` の範囲）はコマンド側でする。
 
 ### 収監、反応、文脈のコマンド（`/jail` ほか）

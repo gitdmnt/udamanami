@@ -29,6 +29,9 @@ pub(super) const USAGES: &[(&str, &str)] = &[
     ("/unjail <user>", "収監を解除するよ！"),
     ("/allowreply [rate]", "まなみがこのチャンネルで自分から話に参加する確率を設定するよ！"),
     ("/clear", "チャンネルの会話ログを忘れるよ！"),
+    ("/calcsay <expr>", "calcの結果を代筆先に送信するよ！"),
+    ("/channel <channel>", "代筆先のチャンネルを指定するよ！"),
+    ("/cclemon <opponent>", "CCレモンをするよ！"),
     ("/model [name]", "まなみのモデルを変える"),
     ("/effort [level]", "まなみの reasoning effort を変える"),
 ];
@@ -36,7 +39,7 @@ pub(super) const USAGES: &[(&str, &str)] = &[
 type Options = HashMap<String, String>;
 type Run = fn(&Manami, &Core, &Asker, &Options) -> String;
 
-fn opt(name: &str, description: &str, required: bool) -> HostOption {
+pub(super) fn opt(name: &str, description: &str, required: bool) -> HostOption {
     HostOption {
         name: name.into(),
         description: description.into(),
@@ -151,7 +154,7 @@ fn dice_input(o: &Options) -> String {
 }
 
 /// The name the asker showed last, else the user id.
-fn asker(core: &Core, user_id: String) -> Asker {
+pub(super) fn asker(core: &Core, user_id: String) -> Asker {
     let name = core
         .db
         .with(|c| {

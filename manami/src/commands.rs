@@ -25,6 +25,10 @@ use crate::host::Config;
 use crate::parser::{Dice, parse_dice};
 
 mod allowreply;
+mod calcsay;
+mod cclemon;
+mod channel;
+mod chat;
 mod clear;
 mod jail;
 mod slash;
@@ -71,6 +75,9 @@ pub fn register(core: &Arc<Core>, config: &Config) {
         ("/jail and /unjail", jail::register(core, debug_channel)),
         ("/allowreply", allowreply::register(core)),
         ("/clear", clear::register(core)),
+        ("/calcsay", calcsay::register(core, &hook)),
+        ("/channel", channel::register(core, &hook)),
+        ("/cclemon", cclemon::register(core)),
     ];
     for (name, result) in results {
         if let Err(e) = result {
@@ -637,7 +644,7 @@ mod tests {
         assert_eq!(bf("-.", "").chars().count(), 9);
     }
 
-    fn manami(core: &Arc<Core>) -> Manami {
+    pub(super) fn manami(core: &Arc<Core>) -> Manami {
         Manami {
             core: Arc::downgrade(core),
             vars: Arc::new(EvalContext::new()),
@@ -645,7 +652,7 @@ mod tests {
         }
     }
 
-    fn core() -> (tempfile::TempDir, Arc<Core>) {
+    pub(super) fn core() -> (tempfile::TempDir, Arc<Core>) {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open_in_memory(
             dir.path().to_path_buf(),
