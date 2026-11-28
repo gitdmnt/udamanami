@@ -1,0 +1,29 @@
+[package]
+name = "manami"
+version = "0.1.0"
+edition = "2024"
+description = "うだまなみ on ioti-core: the Discord bot as a host of ioti-core, without Tauri"
+
+# ioti-core is a sibling checkout (`../ioti-core` next to this repository), not yet on GitHub.
+[dependencies]
+ioti-core = { path = "../../ioti-core/core" }
+ioti-discord = { path = "../../ioti-core/discord" }
+ioti-router = { path = "../../ioti-core/router" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1"
+# For the calculator and the dice parser, shared with `app` (`src/calc.rs`).
+dashmap = "6.1.0"
+nom = "8.0.0"
+rand = "0.9.1"
+rand_distr = "0.5.1"
+strum = { version = "0.27.1", features = ["derive"] }
+
+[dev-dependencies]
+ioti-core = { path = "../../ioti-core/core", features = ["testutil"] }
+tempfile = "3"

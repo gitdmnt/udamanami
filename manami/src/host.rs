@@ -1,0 +1,209 @@
+//! The host side of the Core: one bot (`BOT`), its settings (`Config`), its conversations (`Setup`) and its one
+//! Discord connection (`ioti_discord::Connections`).
+//!
+//! Conversations: the main one (the owners' DMs and their mentions in servers that are not public) on a thread kept
+//! in the setting `MAIN_KEY`, and one per channel of the public servers (`thread::ensure_channel`, the channel's
+//! tool list from ioti-discord). Every turn runs with the same model and SOUL.md.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use ioti_core::{Core, Setup, TurnSetup, roles, thread};
+use serde::{Deserialize, Serialize};
+
+/// The one connection: the bot id of Discord's entrance (`discord-bot-1` holds its token).
+pub const BOT: i64 = 1;
+const MAIN_KEY: &str = "manami_main_thread";
+const SOUL: &str = include_str!("../SOUL.md");
+
+/// `config.json` in the data directory. Nothing secret: the keys and the token are in the credential store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default = "default_name")]
+    pub name: String,
+    /// `provider/id`, Anthropic or OpenAI.
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<ioti_router::Effort>,
+    /// Models of the background calls (`smol`, `judge`, ...); missing ones fall back to `model`.
+    #[serde(default)]
+    pub roles: roles::Roles,
+    /// Of core's selectable tools (files, shell, web, images), those the turns may have. A channel's conversation
+    /// is further held to its tool list.
+    #[serde(default = "default_tools")]
+    pub tools: Vec<String>,
+    /// Where a DM is relayed (代筆) for someone who has not chosen with `!channel`.
+    #[serde(default)]
+    pub default_channel: Option<String>,
+    /// Greeted at each start.
+    #[serde(default)]
+    pub debug_channel: Option<String>,
+    /// Written to ioti-discord's `discord_bots` setting at each start (`allowed_users`, `guilds`, `default_mode`,
+    /// `channels`, ...); None leaves the setting as it is.
+    #[serde(default)]
+    pub discord: Option<ioti_discord::BotConfig>,
+}
+
+fn default_name() -> String {
+    "うだまなみ".into()
+}
+
+fn default_tools() -> Vec<String> {
+    vec!["web_search".into(), "web_fetch".into()]
+}
+
+impl Config {
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        let path = dir.join("config.json");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {} (see infra/udasaba/config.example.json)", path.display()))?;
+        let config: Self =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        config.check()?;
+        Ok(config)
+    }
+
+    /// Only Anthropic and OpenAI models.
+    fn check(&self) -> anyhow::Result<()> {
+        let models = std::iter::once(&self.model).chain(self.roles.values().filter_map(|r| r.model.as_ref()));
+        for m in models {
+            let provider = m.split_once('/').map(|(p, _)| p);
+            anyhow::ensure!(
+                matches!(provider, Some("anthropic" | "openai")),
+                "model `{m}`: only `anthropic/...` and `openai/...` are supported"
+            );
+        }
+        Ok(())
+    }
+
+    fn soul(&self, core: &Core) -> PathBuf {
+        core.data_dir.join("SOUL.md")
+    }
+}
+
+struct Host {
+    config: Config,
+}
+
+/// Puts the host on a new Core: Discord's entrance, the conversations, the input hook, the Discord settings, and
+/// SOUL.md when there is none yet.
+pub fn register(core: &Arc<Core>, config: Config) {
+    let soul = config.soul(core);
+    if !soul.exists()
+        && let Err(e) = std::fs::write(&soul, SOUL)
+    {
+        tracing::warn!("writing {}: {e}", soul.display());
+    }
+    if let Some(discord) = &config.discord {
+        let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
+        if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
+            tracing::warn!("discord settings: {e:#}");
+        }
+    }
+    ioti_discord::register(core, Arc::new(Connections));
+    crate::commands::register(core, &config);
+    core.set_setup(Arc::new(Host { config })).expect("a new Core");
+}
+
+fn main_thread(core: &Core) -> anyhow::Result<i64> {
+    if let Some(id) = core.db.setting::<i64>(MAIN_KEY)? {
+        return Ok(id);
+    }
+    let id = thread::create(core, None)?;
+    core.db.set_setting(MAIN_KEY, &id)?;
+    Ok(id)
+}
+
+impl Setup for Host {
+    fn turn(&self, core: &Core, _thread_id: i64) -> anyhow::Result<TurnSetup> {
+        let c = &self.config;
+        Ok(TurnSetup {
+            name: c.name.clone(),
+            title: String::new(),
+            role_prompt: String::new(),
+            model: c.model.clone(),
+            effort: c.effort,
+            roles: c.roles.clone(),
+            soul: c.soul(core),
+            cwd: core.data_dir.join("work"),
+            without: (ioti_core::tools::names().into_iter())
+                .filter(|n| !c.tools.contains(n))
+                .collect(),
+        })
+    }
+
+    fn conversations(&self, core: &Core) -> anyhow::Result<Vec<i64>> {
+        let mut out = vec![main_thread(core)?];
+        core.db.with(|c| {
+            let mut q = c.prepare("SELECT id FROM threads WHERE address IS NOT NULL ORDER BY id")?;
+            let ids = q.query_map([], |r| r.get::<_, i64>(0))?;
+            for id in ids {
+                out.push(id?);
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    fn main_thread(&self, core: &Core, _connection: i64) -> anyhow::Result<i64> {
+        main_thread(core)
+    }
+
+    fn channel_thread(
+        &self,
+        core: &Core,
+        _connection: i64,
+        channel: &thread::Channel,
+        initial: &[String],
+    ) -> anyhow::Result<i64> {
+        thread::ensure_channel(core, channel, initial)
+    }
+
+    fn connection(&self, core: &Core, thread_id: i64) -> Option<i64> {
+        thread::has_channel(core, thread_id)
+            .ok()?
+            .then_some(BOT)
+    }
+}
+
+struct Connections;
+
+impl ioti_discord::Connections for Connections {
+    fn ids(&self, _core: &Core) -> anyhow::Result<Vec<i64>> {
+        Ok(vec![BOT])
+    }
+
+    /// None on purpose: the bot's Discord name and avatar are kept in the Developer Portal, so ioti-discord neither
+    /// overwrites them nor sends its first-DM greeting (both skip a connection without a profile).
+    fn profile(&self, _core: &Core, _id: i64) -> anyhow::Result<ioti_discord::Profile> {
+        anyhow::bail!("the profile is kept on Discord")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(json: &str) -> anyhow::Result<Config> {
+        let c: Config = serde_json::from_str(json)?;
+        c.check()?;
+        Ok(c)
+    }
+
+    #[test]
+    fn only_anthropic_and_openai_models() {
+        assert!(config(r#"{"model": "openai/gpt-5.4-mini"}"#).is_ok());
+        assert!(config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).is_ok());
+        assert!(config(r#"{"model": "google/gemini-3-pro"}"#).is_err());
+        assert!(config(r#"{"model": "openai/x", "roles": {"smol": {"model": "xai/grok"}}}"#).is_err());
+    }
+
+    #[test]
+    fn the_example_config_reads() {
+        let c = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
+        assert_eq!(c.tools, default_tools());
+        assert!(c.discord.is_some());
+    }
+}

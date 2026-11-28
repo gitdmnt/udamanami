@@ -1,0 +1,13 @@
+{
+  "name": "うだまなみ",
+  "model": "openai/gpt-5.6-luna",
+  "effort": "off",
+  "tools": ["web_search", "web_fetch"],
+  "default_channel": "1066470646827204719",
+  "debug_channel": "1245427348698824784",
+  "discord": {
+    "allowed_users": [],
+    "guilds": ["1066468273568362496"],
+    "default_mode": "mention"
+  }
+}
