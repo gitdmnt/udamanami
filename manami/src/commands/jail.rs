@@ -1,21 +1,22 @@
 //! `/jail <user> [term]` (旧 `jail.rs`): the two jail roles go on, and a task takes them off after the term.
 //!
-//! The roles are the env vars `JAIL_MARK_ROLE_ID` and `JAIL_MAIN_ROLE_ID`, as before. Who is jailed is kept in the
-//! setting `KEY` (the old bot kept it in memory only). The old bot freed everyone at each start; so does this one,
-//! once the bot is online (`amnesty`), for those the table knows: a restart would lose the timers otherwise, and
-//! ioti-discord's `Rest` cannot list the members, so someone given the roles by hand is not found.
+//! The roles are the env vars `JAIL_MARK_ROLE_ID` and `JAIL_MAIN_ROLE_ID`, as before. The table in the setting `KEY`
+//! only keeps each sentence's id and end, so that a later `/jail` replaces the release of an earlier one (the old bot
+//! kept it in memory). Who is jailed is whoever has one of the roles, as before: the old bot freed everyone who had
+//! them at each start, and so does this one (`amnesty`, once the bot is online), found by listing the members of the
+//! servers in the bot's `guilds` (`Rest::members`; the Server Members Intent must be on). Someone given the roles by
+//! hand is freed too, and the table is emptied at that point because the timers are gone.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use ioti_core::{Core, CoreEvent};
-use ioti_discord::{HostCommand, HostOption, OptionKind, Rest};
+use ioti_discord::{HostCommand, HostMember, HostOption, OptionKind, Rest};
 use serde::{Deserialize, Serialize};
 
-use super::unjail::release;
+use super::unjail::{free_all, release};
 use super::{edit, stored};
 
 pub(super) const KEY: &str = "manami_jail";
@@ -39,7 +40,6 @@ impl Roles {
 /// A jailed user. `id` tells one sentence from the next: only its own release counts.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Entry {
-    pub guild: String,
     pub id: u64,
     pub end_ms: i64,
 }
@@ -49,6 +49,14 @@ pub(super) trait Discord: Send + Sync + 'static {
     fn grant<'a>(&'a self, guild: &'a str, user: &'a str, role: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
     fn revoke<'a>(&'a self, guild: &'a str, user: &'a str, role: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
     fn say<'a>(&'a self, channel: &'a str, text: &'a str) -> BoxFuture<'a, anyhow::Result<()>>;
+    /// One page of the members, as `Rest::members`.
+    fn members<'a>(
+        &'a self,
+        guild: &'a str,
+        limit: u16,
+        after: Option<&'a str>,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<HostMember>>>;
+    fn member<'a>(&'a self, guild: &'a str, user: &'a str) -> BoxFuture<'a, anyhow::Result<HostMember>>;
 }
 
 impl Discord for Rest {
@@ -60,6 +68,17 @@ impl Discord for Rest {
     }
     fn say<'a>(&'a self, channel: &'a str, text: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move { self.send(channel, text).await.map(|_| ()) })
+    }
+    fn members<'a>(
+        &'a self,
+        guild: &'a str,
+        limit: u16,
+        after: Option<&'a str>,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<HostMember>>> {
+        Box::pin(Rest::members(self, guild, limit, after))
+    }
+    fn member<'a>(&'a self, guild: &'a str, user: &'a str) -> BoxFuture<'a, anyhow::Result<HostMember>> {
+        Box::pin(Rest::member(self, guild, user))
     }
 }
 
@@ -104,7 +123,7 @@ pub(super) async fn jail<D: Discord>(
         None => format!("{mention}を収監したよ（刑期：{secs}秒）"),
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let entry = Entry { guild: guild.to_string(), id, end_ms };
+    let entry = Entry { id, end_ms };
     if let Err(e) = edit::<Entry>(core, KEY, |m| {
         m.insert(user.to_string(), entry);
     }) {
@@ -114,7 +133,8 @@ pub(super) async fn jail<D: Discord>(
     (answer, Some(id))
 }
 
-/// Frees everyone in the table when the bot first comes online, and says so in `debug_channel`.
+/// Frees everyone who has a jail role in each server of the bot when it first comes online, and says so in
+/// `debug_channel`. A server whose members cannot be listed is reported there and skipped; the start goes on.
 fn amnesty(core: &Arc<Core>, roles: Roles, debug_channel: Option<String>) {
     let mut rx = core.events.subscribe();
     let weak = Arc::downgrade(core);
@@ -126,11 +146,12 @@ fn amnesty(core: &Arc<Core>, roles: Roles, debug_channel: Option<String>) {
                 continue;
             }
             let rest = ioti_discord::rest(&core, bot_id);
-            let users: BTreeMap<String, Entry> = stored(&core, KEY);
-            for user in users.keys() {
-                let said = release(&rest, &core, &roles, user, None).await;
-                if let (Some(text), Some(ch)) = (said, &debug_channel) {
-                    let _ = rest.say(ch, &text).await;
+            for guild in ioti_discord::config(&core, bot_id).guilds {
+                let said = free_all(&rest, &core, &roles, &guild).await;
+                if let Some(ch) = &debug_channel {
+                    for text in said {
+                        let _ = rest.say(ch, &text).await;
+                    }
                 }
             }
             break;
@@ -173,11 +194,16 @@ pub(super) fn register(core: &Arc<Core>, debug_channel: Option<String>) -> anyho
                     let term = Duration::from_secs(call.integer("term").map_or(TERM_DEFAULT, |t| t.clamp(0, TERM_MAX) as u64));
                     let (answer, id) = jail(&call.rest, &call.core, &roles, guild, user, term, now_ms()).await;
                     if let Some(id) = id {
-                        let (rest, core, user, channel) =
-                            (call.rest.clone(), call.core.clone(), user.clone(), call.channel_id.clone());
+                        let (rest, core, guild, user, channel) = (
+                            call.rest.clone(),
+                            call.core.clone(),
+                            guild.clone(),
+                            user.clone(),
+                            call.channel_id.clone(),
+                        );
                         call.core.spawn(async move {
                             tokio::time::sleep(term).await;
-                            if let Some(text) = release(&rest, &core, &roles, &user, Some(id)).await {
+                            if let Some(text) = release(&rest, &core, &roles, &guild, &user, id).await {
                                 let _ = rest.say(&channel, &text).await;
                             }
                         });
@@ -194,10 +220,14 @@ pub(super) mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// `members` is every member of the fake server in order of id; `members_fail` is a server where the Server
+    /// Members Intent is off.
     #[derive(Default)]
     pub struct Fake {
         pub log: Mutex<Vec<String>>,
         pub fail: bool,
+        pub members: Vec<HostMember>,
+        pub members_fail: bool,
     }
 
     impl Fake {
@@ -205,6 +235,16 @@ pub(super) mod tests {
             anyhow::ensure!(!self.fail, "refused");
             self.log.lock().unwrap().push(format!("{what} {} {} {}", args[0], args[1], args[2]));
             Ok(())
+        }
+
+        /// A member with the roles `roles`, id `id`.
+        pub fn member(id: u64, roles: &[&str]) -> HostMember {
+            HostMember {
+                user_id: id.to_string(),
+                name: format!("m{id}"),
+                is_bot: false,
+                roles: roles.iter().map(|r| r.to_string()).collect(),
+            }
         }
     }
 
@@ -217,6 +257,25 @@ pub(super) mod tests {
         }
         fn say<'a>(&'a self, c: &'a str, t: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move { self.act("say", [c, t, ""]) })
+        }
+        fn members<'a>(
+            &'a self,
+            g: &'a str,
+            limit: u16,
+            after: Option<&'a str>,
+        ) -> BoxFuture<'a, anyhow::Result<Vec<HostMember>>> {
+            Box::pin(async move {
+                anyhow::ensure!(!self.members_fail, "Missing Access");
+                self.log.lock().unwrap().push(format!("members {g} {limit} {}", after.unwrap_or("-")));
+                let after = after.map_or(0, |a| a.parse::<u64>().unwrap());
+                let page = self.members.iter().filter(|m| m.user_id.parse::<u64>().unwrap() > after);
+                Ok(page.take(limit as usize).cloned().collect())
+            })
+        }
+        fn member<'a>(&'a self, _g: &'a str, u: &'a str) -> BoxFuture<'a, anyhow::Result<HostMember>> {
+            Box::pin(async move {
+                self.members.iter().find(|m| m.user_id == u).cloned().ok_or_else(|| anyhow::anyhow!("Unknown Member"))
+            })
         }
     }
 
@@ -246,7 +305,7 @@ pub(super) mod tests {
         assert!(id.is_some());
         assert_eq!(*fake.log.lock().unwrap(), ["grant g 5 10", "grant g 5 20"]);
         let e = &stored::<Entry>(&core, KEY)["5"];
-        assert_eq!((e.guild.as_str(), e.id, e.end_ms), ("g", id.unwrap(), 60_000));
+        assert_eq!((e.id, e.end_ms), (id.unwrap(), 60_000));
     }
 
     #[tokio::test]
@@ -262,8 +321,9 @@ pub(super) mod tests {
         assert_eq!(answer, "<@5>を再収監したよ（残り刑期：40秒 → 100秒）");
         assert_ne!(id.unwrap(), first.unwrap());
         // The first sentence's release no longer counts.
-        assert_eq!(release(&fake, &core, &roles(), "5", first).await, None);
-        assert!(release(&fake, &core, &roles(), "5", id).await.is_some());
+        let fake = Fake { members: vec![Fake::member(5, &["10", "20"])], ..Default::default() };
+        assert_eq!(release(&fake, &core, &roles(), "g", "5", first.unwrap()).await, None);
+        assert!(release(&fake, &core, &roles(), "g", "5", id.unwrap()).await.is_some());
     }
 
     #[tokio::test]

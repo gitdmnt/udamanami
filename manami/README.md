@@ -92,7 +92,8 @@ cargo test
 | `/clear` | なし |
 
 - `/jail` は環境変数 `JAIL_MARK_ROLE_ID` と `JAIL_MAIN_ROLE_ID` の2つのロールを付け、刑期のあとに外して、実行したチャンネルに知らせる。2つのどちらかが未設定なら何もしない。
-- 収監中の人はホストの DB（設定 `manami_jail`）に残す。旧と同じく起動のたびに全員を恩赦し、接続が済んだところで残っている人のロールを外して、`debug_channel` に知らせる。ioti-discord の `Rest` はメンバーの一覧もロールの確認もできないので、手でロールを付けた人は恩赦も `/unjail` もされない。
+- 収監の刑期（どの `/jail` の解放が有効か）はホストの DB（設定 `manami_jail`）に持つ。誰が収監中かはロールで決まる。旧と同じく起動のたびに、接続が済んだところで、ボットの `guilds`（`discord` 設定）の各サーバーでどちらかのロールを持つ全員を `Rest::members` で列挙して外し、`debug_channel` に知らせる。このとき表は空にする。手でロールを付けた人も恩赦と `/unjail` で外れる。`/unjail` もメンバーを列挙して調べる。
+- 列挙には開発者ポータルで Server Members Intent を有効にする必要がある。無効だと `/unjail` は「Server Members Intent が有効か確認してね」と答え、起動時の恩赦はそのサーバーを飛ばして `debug_channel` に知らせる。起動は止まらない。
 - `/allowreply` はチャンネルの `mode` と `reply_rate`（ioti-discord の `set_channel`）を書き換える。割合ありは `listen` でその確率、なしは `listen` と `mention` の切り替え（割合はそのまま）。設定のないチャンネルは `default_mode` に従う（旧は debug チャンネルだけ反応した）。
 - `/clear` はそのチャンネルのスレッドで新しいエポックを始め、それ以前の発言を文脈から外す。`!clear` とその別名は作っていない。
 
