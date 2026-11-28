@@ -3,19 +3,15 @@
 #
 #   infra/udasaba/deploy.sh
 #
-# 1. Sends this repository and ioti-core (a sibling checkout; IOTI_CORE overrides) to ~/src on udasaba with tar
+# 1. Sends this repository to ~/src on udasaba with tar
 #    (udasaba has no rsync). Build output, .git and node_modules stay behind.
-# 2. Builds manami (its own cargo workspace) in a rootless podman container, so udasaba needs no toolchain.
-# 3. Runs deploy-local.sh there, which builds, installs ~/.local/bin/manami and the unit, and restarts the service.
-#    (The same script runs on the self-hosted runner for the automatic deploy.)
+# 2. Runs deploy-local.sh there (the same script the self-hosted runner runs): it builds manami in a rootless podman
+#    container, installs ~/.local/bin/manami and the unit, and restarts the service.
 set -euo pipefail
 
 HOST=${HOST:-udasaba-ai}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-IOTI_CORE=${IOTI_CORE:-$REPO/../ioti-core}
 IMAGE=${IMAGE:-docker.io/library/rust:1-trixie}
-
-[ -f "$IOTI_CORE/core/Cargo.toml" ] || { echo "ioti-core not found at $IOTI_CORE (set IOTI_CORE)" >&2; exit 1; }
 
 send() { # <local dir> <remote dir under ~/src>
   COPYFILE_DISABLE=1 tar -C "$1" -czf - \
@@ -26,7 +22,6 @@ send() { # <local dir> <remote dir under ~/src>
 
 echo "sending sources"
 send "$REPO" udamanami
-send "$IOTI_CORE" ioti-core
 
 echo "building on $HOST"
 ssh "$HOST" "IMAGE=$IMAGE bash ~/src/udamanami/infra/udasaba/deploy-local.sh"

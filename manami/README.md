@@ -1,7 +1,7 @@
 # まなみ（manami）
 
 Discord ボット「うだまなみ」。ioti-core の上に載せたホストで、Discord の入口は ioti-discord、会話と記憶とツールは core、`!` コマンドと代筆はこのクレートが持つ。
-ioti-core は隣のチェックアウト（このリポジトリと並べた `../ioti-core`）を path 依存で使う。
+ioti-core は GitHub（gitdmnt/ioti-core）の固定したコミットを git 依存で使う。
 
 ```sh
 cd manami
