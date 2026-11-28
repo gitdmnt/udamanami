@@ -33,10 +33,6 @@ pub struct Config {
     /// Models of the background calls (`smol`, `judge`, ...); missing ones fall back to `model`.
     #[serde(default)]
     pub roles: roles::Roles,
-    /// Of core's selectable tools (files, shell, web, images), those the turns may have. A channel's conversation
-    /// is further held to its tool list.
-    #[serde(default = "default_tools")]
-    pub tools: Vec<String>,
     /// Where a DM is relayed (代筆) for someone who has not chosen with `!channel`.
     #[serde(default)]
     pub default_channel: Option<String>,
@@ -51,10 +47,6 @@ pub struct Config {
 
 fn default_name() -> String {
     "うだまなみ".into()
-}
-
-fn default_tools() -> Vec<String> {
-    vec!["web_search".into(), "web_fetch".into()]
 }
 
 impl Config {
@@ -146,9 +138,7 @@ impl Setup for Host {
             roles: c.roles.clone(),
             soul: c.soul(core),
             cwd: core.data_dir.join("work"),
-            without: (ioti_core::tools::names().into_iter())
-                .filter(|n| !c.tools.contains(n))
-                .collect(),
+            without: Vec::new(),
         })
     }
 
@@ -225,7 +215,28 @@ mod tests {
     #[test]
     fn the_example_config_reads() {
         let c = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
-        assert_eq!(c.tools, default_tools());
         assert!(c.discord.is_some());
+    }
+
+    #[test]
+    fn tools_are_no_longer_a_setting() {
+        assert!(config(r#"{"model": "openai-codex/x"}"#).is_ok());
+        let e = config(r#"{"model": "openai-codex/x", "tools": ["web_search"]}"#).unwrap_err().to_string();
+        assert!(e.contains("tools"), "{e}");
+    }
+
+    #[test]
+    fn turns_hold_no_tool_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(ioti_router::Catalog::load(&dir.path().join("custom-models.json")).unwrap());
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            catalog,
+        )
+        .unwrap();
+        let config = config(r#"{"model": "openai-codex/x"}"#).unwrap();
+        let host = Host { config: Arc::new(RwLock::new(config)) };
+        assert!(host.turn(&core, 1).unwrap().without.is_empty());
     }
 }
