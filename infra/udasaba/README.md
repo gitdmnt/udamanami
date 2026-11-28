@@ -17,16 +17,30 @@ ioti-core の上で動くまなみ（`manami/`）を、udasaba（自宅の Debia
 
 ## 配置と更新
 
-Mac で、このリポジトリのチェックアウトから実行する。
+main に変更が入ると、`.github/workflows/deploy.yml` が udasaba の self-hosted runner（ラベル `udasaba`）で自動に deploy する。
+trigger は main への push と、手で動かす `workflow_dispatch` だけにしてある。公開リポジトリなので `pull_request` 系は使わない。
+runner は `ai` アカウントで動かし、linger を有効にしておく（`systemctl --user` と rootless の podman を使うため）。
+
+ジョブは `actions/checkout` でこのリポジトリを取得し、`infra/udasaba/deploy-local.sh` を実行する。
+udasaba には git が無いが、`actions/checkout` は REST で取得するので動く。
+`deploy-local.sh` は rootless の podman で Rust の公式イメージ（Debian 13 版）の中でビルドし、実行ファイルとユニットを置いてサービスを再起動し、起動のログを出す。
+ioti-core は `manami/Cargo.toml` で固定した git の依存なので、コンテナの中の cargo が取得する。
+udasaba にはツールチェーンも git も入れない。
+cargo のレジストリは podman のボリューム `manami-cargo` に、ビルドの成果物は `~/.cache/manami-target` に残るので、2回目からのビルドは速い（checkout は作業ディレクトリを毎回消すので、成果物は checkout の外に置く）。
+`config.json` は、ないときだけ `config.example.json` から作る。
+runner のサービスにはログインのセッションがないので、`deploy-local.sh` が `XDG_RUNTIME_DIR`（`/run/user/<uid>`）と `DBUS_SESSION_BUS_ADDRESS` を補う。
+
+ioti-core の版を上げるときは、`manami/Cargo.toml` の `rev` を書き換える PR を出す（`Cargo.lock` も更新する）。その PR が main に入ると deploy が走る。
+
+### Mac から手で送る
+
+runner を通さずに試すときは、Mac で、このリポジトリのチェックアウトから実行する。
 
 ```sh
 infra/udasaba/deploy.sh
 ```
 
-ソースを tar で `~/src` に送り（udasaba には rsync がない）、rootless の podman で Rust の公式イメージ（Debian 13 版）の中でビルドし、実行ファイルとユニットを置いてサービスを再起動する。
-udasaba にはツールチェーンを入れない。
-cargo のレジストリは podman のボリューム `manami-cargo` に、ビルドの成果物は `~/src/udamanami/manami/target` に残るので、2回目からのビルドは速い。
-`config.json` は、ないときだけ `config.example.json` から作る。
+ソースを tar で `~/src` に送り（udasaba には rsync がない）、ssh で udasaba 上の `deploy-local.sh` を動かす。
 
 ## 設定
 

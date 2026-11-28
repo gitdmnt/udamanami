@@ -1,0 +1,23 @@
+name: deploy
+
+# Runs on udasaba's self-hosted runner. Never add pull_request triggers: the repository is public.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-udasaba
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, udasaba]
+    steps:
+      # udasaba has no git: actions/checkout fetches through the REST API, and deploy-local.sh uses none either.
+      - uses: actions/checkout@v4
+      - name: Deploy
+        run: infra/udasaba/deploy-local.sh

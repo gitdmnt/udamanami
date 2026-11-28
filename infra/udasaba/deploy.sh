@@ -5,9 +5,8 @@
 #
 # 1. Sends this repository to ~/src on udasaba with tar
 #    (udasaba has no rsync). Build output, .git and node_modules stay behind.
-# 2. Builds manami (its own cargo workspace) in a rootless podman container of the Rust image on Debian 13, so the binary links against udasaba's
-#    glibc and udasaba needs no toolchain. The cargo registry and target/ stay between builds.
-# 3. Installs ~/.local/bin/manami and ~/.config/systemd/user/manami.service, and restarts the service.
+# 2. Runs deploy-local.sh there (the same script the self-hosted runner runs): it builds manami in a rootless podman
+#    container, installs ~/.local/bin/manami and the unit, and restarts the service.
 set -euo pipefail
 
 HOST=${HOST:-udasaba-ai}
@@ -25,20 +24,4 @@ echo "sending sources"
 send "$REPO" udamanami
 
 echo "building on $HOST"
-ssh "$HOST" bash -s -- "$IMAGE" <<'EOF'
-set -euo pipefail
-podman run --rm \
-  -v "$HOME/src:/src" -v manami-cargo:/usr/local/cargo/registry \
-  -w /src/udamanami/manami "$1" cargo build --release
-install -D -m 0755 ~/src/udamanami/manami/target/release/manami ~/.local/bin/manami
-install -D -m 0644 ~/src/udamanami/infra/udasaba/manami.service ~/.config/systemd/user/manami.service
-mkdir -p ~/.local/share/udamanami && chmod 700 ~/.local/share/udamanami
-[ -f ~/.local/share/udamanami/config.json ] ||
-  install -m 0600 ~/src/udamanami/infra/udasaba/config.example.json ~/.local/share/udamanami/config.json
-systemctl --user daemon-reload
-systemctl --user enable manami.service
-systemctl --user restart manami.service
-sleep 5
-systemctl --user --no-pager status manami.service | head -5
-journalctl --user -u manami.service -n 20 --no-pager
-EOF
+ssh "$HOST" "IMAGE=$IMAGE bash ~/src/udamanami/infra/udasaba/deploy-local.sh"
