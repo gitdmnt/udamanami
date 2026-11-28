@@ -20,6 +20,8 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}
 [ -S "$XDG_RUNTIME_DIR/bus" ] || { echo "no user bus at $XDG_RUNTIME_DIR/bus (is linger enabled for $(id -un)?)" >&2; exit 1; }
 
+podman image exists localhost/manami-gh:latest || podman build -t localhost/manami-gh:latest "$REPO/infra/udasaba/gh-sandbox"
+
 echo "building in $REPO"
 podman run --rm \
   -v "$PARENT:/src" -v manami-cargo:/usr/local/cargo/registry \

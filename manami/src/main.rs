@@ -11,6 +11,7 @@
 //! holds `harness.db`, `auth.json`, `config.json` (`host::Config`) and `SOUL.md`.
 
 mod commands;
+mod gh;
 mod host;
 mod login;
 mod switch;

@@ -31,6 +31,14 @@ cargo test
 サブエージェントは依頼時のモデルと effort を使い、タスクごとの作業ディレクトリで動き、結果を依頼元のチャンネルへ送る。
 実行中に再起動したタスクは失敗として記録される。
 
+## GitHub CLI
+
+`gh` ツールは `args` に `gh` または `git` から始まる引数の配列を渡して実行する。任意の `cwd` は作業ディレクトリ内の相対パス、`timeout` は秒単位で既定 120 秒、最大 600 秒。シェルを通さず、ネットワークを使える使い捨てコンテナで動く。`gh auth` と `gh config` は使えない。
+
+GitHub で Fine-grained personal access token を作り、対象リポジトリを限定し、Repository permissions の Contents と Pull requests を Read and write にする。udasaba の実行ユーザーの `~/.config/manami/gh-token` にトークンを1行で保存し、権限を `chmod 600 ~/.config/manami/gh-token` で設定する。トークンは実行のたびに読み込まれる。
+
+コンテナイメージは配置時に存在しなければビルドされる。手動ではリポジトリのルートから `podman build -t localhost/manami-gh:latest infra/udasaba/gh-sandbox` でビルドできる。
+
 ## モデルとログイン
 
 `config.json` の `model` は `provider/id`。選べる provider は次の3つで、どれもサブスクリプションのログインで使う。API キーは使わない（`manami set-key openai` と `manami set-key anthropic` は廃止した）。

@@ -13,13 +13,14 @@ use tokio_util::sync::CancellationToken;
 use crate::host::BOT;
 
 const NAMES: [&str; 4] = ["task_create", "task_list", "task_get", "task_cancel"];
-const AGENT_TOOLS: [&str; 8] = [
+const AGENT_TOOLS: [&str; 9] = [
     "read",
     "write",
     "edit",
     "grep",
     "glob",
     "bash",
+    "gh",
     "web_fetch",
     "web_search",
 ];
@@ -60,6 +61,7 @@ pub fn recover(core: &Core) -> anyhow::Result<()> {
 }
 
 pub fn register(core: &Arc<Core>) -> anyhow::Result<()> {
+    crate::gh::register(core);
     core.db.with(|c| {
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS manami_tasks (
@@ -105,7 +107,7 @@ impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
         let (description, parameters) = match self.name {
             "task_create" => (
-                "Delegate substantial work to a background agent, including writing programs, creating and running scripts, and research. The agent can read and write files, run bash and python3 in a sandbox, and fetch and search the web. You cannot use bash or Python yourself, so delegate work requiring them to task_create. Its result will be sent to this channel.",
+                "Delegate substantial work to a background agent. Its result will be sent to this channel.",
                 json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."},"model":{"type":"string","description":format!("Catalog model name. Defaults to the current conversation's model. Available: {}", self.core.catalog.all().iter().map(ioti_router::model_ref).collect::<Vec<_>>().join(", "))},"effort":{"type":"string","description":"Reasoning effort. Defaults to the current conversation's effort.","enum":ioti_router::Effort::ALL.map(|e| e.as_str())}},"required":["request"]}),
             ),
             "task_list" => (
@@ -282,7 +284,7 @@ async fn run(
                 .ok_or_else(|| anyhow::anyhow!("missing tool {name}"))
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input. Do not create containers, clone repositories, create branches or commits, inspect diffs, push, use gh, or create pull requests.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
+    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input. Do not create containers, clone repositories, create branches or commits, inspect diffs, or create pull requests.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
     let params = LoopParams {
         llm: core.llm.clone(),
         model,
@@ -594,6 +596,7 @@ mod tests {
             [
                 "bash",
                 "edit",
+                "gh",
                 "glob",
                 "grep",
                 "read",
