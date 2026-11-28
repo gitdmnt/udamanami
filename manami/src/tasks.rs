@@ -106,7 +106,7 @@ impl Tool for TaskTool {
         let (description, parameters) = match self.name {
             "task_create" => (
                 "Delegate substantial work to a background agent, including writing programs, creating and running scripts, and research. The agent can read and write files, run bash and python3 in a sandbox, and fetch and search the web. You cannot use bash or Python yourself, so delegate work requiring them to task_create. Its result will be sent to this channel.",
-                json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."}},"required":["request"]}),
+                json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."},"model":{"type":"string","description":format!("Catalog model name. Defaults to the current conversation's model. Available: {}", self.core.catalog.all().iter().map(ioti_router::model_ref).collect::<Vec<_>>().join(", "))},"effort":{"type":"string","description":"Reasoning effort. Defaults to the current conversation's effort.","enum":ioti_router::Effort::ALL.map(|e| e.as_str())}},"required":["request"]}),
             ),
             "task_list" => (
                 "List background tasks created in this conversation.",
@@ -156,11 +156,38 @@ impl TaskTool {
                     })
                     .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))?;
                 let setup = self.core.turn_setup(self.owner)?;
-                let model = self
-                    .core
-                    .catalog
-                    .get(&setup.model)
-                    .ok_or_else(|| anyhow::anyhow!("unknown model `{}`", setup.model))?;
+                let model_name = match args.get("model") {
+                    Some(value) => value
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("model must be a string"))?,
+                    None => &setup.model,
+                };
+                let model = self.core.catalog.get(model_name).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown model `{model_name}`; available models: {}",
+                        self.core
+                            .catalog
+                            .all()
+                            .iter()
+                            .map(ioti_router::model_ref)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
+                let effort = match args.get("effort") {
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .and_then(ioti_router::Effort::parse)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "invalid effort; available values: {}",
+                                    ioti_router::Effort::ALL.map(|e| e.as_str()).join(", ")
+                                )
+                            })?,
+                    ),
+                    None => setup.effort,
+                };
                 let thread_id = thread::create(&self.core, None)?;
                 let msg = Message::User {
                     content: vec![Content::Text {
@@ -178,7 +205,7 @@ impl TaskTool {
                 let core = self.core.clone();
                 let running = self.running.clone();
                 self.core.spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, model, setup.effort, cancel, msg))
+                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, model, effort, cancel, msg))
                         .catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("agent panicked")));
                     let (status, text) = match result {
                         Ok(text) => ("done", text),
@@ -342,7 +369,12 @@ mod tests {
 
     fn setup(llm: Arc<ScriptedLlm>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
         let dir = tempfile::tempdir().unwrap();
-        let catalog = Arc::new(Catalog::from_models(vec![testutil::model(128_000)]));
+        let mut alternate = testutil::model(128_000);
+        alternate.id = "alternate".into();
+        let catalog = Arc::new(Catalog::from_models(vec![
+            testutil::model(128_000),
+            alternate,
+        ]));
         let core =
             Core::open_in_memory_with(dir.path().into(), llm, catalog, &[&ioti_discord::SCHEMA])
                 .unwrap();
@@ -368,6 +400,81 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn model_and_effort_selection() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("done"),
+            ScriptedLlm::text("done"),
+        ]));
+        let (dir, core, owner, fake) = setup(llm.clone());
+        let mut setup = testutil::turn_setup(dir.path());
+        setup.effort = Some(ioti_router::Effort::Low);
+        core.set_setup(Arc::new(testutil::Fixed(setup))).unwrap();
+        register(&core).unwrap();
+        let create = tool(&core, owner, "task_create");
+        let def = create.def();
+        assert!(
+            def.parameters["properties"]["model"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("test/alternate")
+        );
+        for (args, expected_model, expected_effort) in [
+            (json!({"request":"default"}), "m", ioti_router::Effort::Low),
+            (
+                json!({"request":"override", "model":"test/alternate", "effort":"high"}),
+                "alternate",
+                ioti_router::Effort::High,
+            ),
+        ] {
+            let id = create.execute(args).unwrap()["id"].as_i64().unwrap();
+            for _ in 0..100 {
+                if fake.0.lock().unwrap().len() >= id as usize {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let task = tool(&core, owner, "task_get")
+                .execute(json!({"id":id}))
+                .unwrap();
+            assert_eq!(task["status"], "done");
+            let (_, messages) =
+                thread::load_live(&core, task["thread_id"].as_i64().unwrap()).unwrap();
+            assert!(
+                messages.iter().any(
+                    |m| matches!(m, Message::Assistant { model, .. } if model == expected_model)
+                )
+            );
+            assert_eq!(
+                llm.seen_opts.lock().unwrap().last().unwrap().reasoning,
+                Some(expected_effort)
+            );
+        }
+        for args in [
+            json!({"request":"x", "model":"missing"}),
+            json!({"request":"x", "effort":"invalid"}),
+            json!({"request":"x", "model":42}),
+            json!({"request":"x", "effort":null}),
+        ] {
+            let error = create.execute(args.clone()).unwrap_err().to_string();
+            if args["model"] == "missing" {
+                assert!(error.contains("test/m") && error.contains("test/alternate"));
+            } else if args.get("effort").is_some() {
+                assert!(error.contains("invalid effort"));
+            } else {
+                assert!(error.contains("model must be a string"));
+            }
+        }
+        assert_eq!(
+            tool(&core, owner, "task_list")
+                .execute(json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
     #[tokio::test]
     async fn registration_and_slash_tool_add() {
         let (_dir, core, owner, _) = setup(Arc::new(ScriptedLlm::new([])));
