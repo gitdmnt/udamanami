@@ -35,7 +35,7 @@ cargo のレジストリは podman のボリューム `manami-cargo` に、ビ�
 | 項目 | 意味 |
 | --- | --- |
 | `model` | `provider/id`。provider は `openai-codex`、`antigravity-cli`、`anthropic` のどれか（下の「モデルの指定」） |
-| `effort` | 推論の強さ（`off`、`low`、`medium`、`high` など）。省略で指定なし |
+| `effort` | 推論の強さ（`off`、`low`、`medium`、`high` など）。省略で指定なし。`model` と `effort` は Discord の `/model` と `/effort` でも切り替えられ、`config.json` に保存される（[`manami/README.md`](../../manami/README.md)） |
 | `roles` | 裏方の呼び出し（`smol`、`judge` など）のモデル。省略で `model` を使う |
 | `tools` | core の選べるツール（ファイル、シェル、ウェブ、画像）のうち使わせるもの。既定は `web_search` と `web_fetch` |
 | `default_channel` | `!channel` で代筆先を決めていない人の代筆先 |
