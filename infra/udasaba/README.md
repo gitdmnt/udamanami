@@ -34,38 +34,39 @@ cargo のレジストリは podman のボリューム `manami-cargo` に、ビ�
 
 | 項目 | 意味 |
 | --- | --- |
-| `model` | `provider/id`。provider は `openai`、`anthropic`、`openai-codex`、`antigravity-cli` のどれか（下の「モデルの指定」） |
+| `model` | `provider/id`。provider は `openai-codex`、`antigravity-cli`、`anthropic` のどれか（下の「モデルの指定」） |
 | `effort` | 推論の強さ（`off`、`low`、`medium`、`high` など）。省略で指定なし |
 | `roles` | 裏方の呼び出し（`smol`、`judge` など）のモデル。省略で `model` を使う |
 | `tools` | core の選べるツール（ファイル、シェル、ウェブ、画像）のうち使わせるもの。既定は `web_search` と `web_fetch` |
 | `default_channel` | `!channel` で代筆先を決めていない人の代筆先 |
 | `debug_channel` | 起動のあいさつを送るチャンネル |
-| `discord` | ioti-discord の設定（`allowed_users`、`guilds`、`default_mode`、`channels` など）。起動のたびに DB に書く |
+| `discord` | ioti-discord の設定（`guilds`、`default_mode`、`channels` など）。起動のたびに DB に書く |
 
 人物像は `~/.local/share/udamanami/SOUL.md` にある。初回の起動で `manami/SOUL.md` から作り、その後は上書きしない。
 
 ## 資格情報
 
-標準入力から読み、`auth.json` に入れる。引数に書かないので、シェルの履歴にもログにも残らない。
+モデルの資格情報は、サブスクリプションのログインだけで入れる（API キーは使わない。`manami set-key openai` と `manami set-key anthropic` は廃止した）。
+Discord のボットのトークンだけは、標準入力から読んで `auth.json` に入れる。引数に書かないので、シェルの履歴にもログにも残らない。
 
 ```sh
 ssh -t udasaba-ai '~/.local/bin/manami set-key discord-bot-1'   # Discord のボットのトークン
-ssh -t udasaba-ai '~/.local/bin/manami set-key openai'          # または anthropic
 ssh udasaba-ai 'systemctl --user restart manami'
 ```
 
 手元のファイルから流すときは次のようにする（値は画面に出ない）。
 
 ```sh
-sed -n 's/^DISCORD_TOKEN=//p' app/deploy/udamanami.env | ssh udasaba-ai '~/.local/bin/manami set-key discord-bot-1'
+ssh udasaba-ai '~/.local/bin/manami set-key discord-bot-1' < <(sed -n 's/^DISCORD_TOKEN=//p' 手元のenvファイル)
 ```
 
 入れたあとはサービスを再起動する。
 動いているサービスは `auth.json` を起動のときにしか読まないので、再起動しないと新しい資格情報を使わない。
+`auth.json` に昔の API キー（`anthropic`、`openai`）が残っていても読まない。起動のときに `auth.json` から消す（同じ provider のログインは残る）。
 
-## サブスクリプションでのログイン（Codex と Antigravity CLI）
+## サブスクリプションでのログイン
 
-API キーの代わりに、ChatGPT のサブスクリプション（Codex）か Antigravity CLI（Google のアカウント）でログインできる。
+ChatGPT（Codex）、Antigravity CLI（Google のアカウント）、Claude（Pro/Max）の3つでログインする。
 得た資格情報はリフレッシュトークンと一緒に同じ `auth.json`（0600）に入り、期限が近づくとサービスが自分で更新して書き戻す。
 
 ### Codex
@@ -90,19 +91,29 @@ Antigravity CLI のモデルは、要求のたびに agy のバイナリを子�
 agy は初回に router が `~/.ioti/antigravity-cli/bin/<版>/agy` に自分で取ってくる（その後は 1 日ごとに新しい版を確かめる）ので、手で入れなくてよい。
 別の場所の agy を使うときは、ユニットに `Environment=PI_AGY_PATH=/path/to/agy` を足す。
 
+### Claude（anthropic）
+
+```sh
+ssh -t -L 54545:localhost:54545 udasaba-ai '~/.local/bin/manami login anthropic && systemctl --user restart manami'
+```
+
+表示された URL を Mac のブラウザで開き、Claude のアカウントでログインして許可する。
+ポートを転送してあれば、ブラウザが `localhost:54545` に戻ってきてログインが終わる。
+転送できないとき（`-L` なしで実行したときも）は、ブラウザに表示されるコード、またはアドレスバーの URL（`http://localhost:54545/callback?code=...`）をまるごと端末に貼って Enter を押す。
+
 ### モデルの指定
 
-`config.json` の `model` は `provider/id` で書き、provider は次の4つから選ぶ。
+`config.json` の `model` は `provider/id` で書き、provider は次の3つから選ぶ。
 
 | provider | 資格情報 | 例 |
 | --- | --- | --- |
-| `openai` | `manami set-key openai` | `openai/gpt-5.6-luna` |
-| `anthropic` | `manami set-key anthropic` | `anthropic/claude-sonnet-4-6` |
 | `openai-codex` | `manami login codex` | `openai-codex/gpt-5.6-luna` |
 | `antigravity-cli` | `manami login antigravity-cli` | `antigravity-cli/gemini-3.8-flash` |
+| `anthropic`（Claude の購読。API キーでは使わない） | `manami login anthropic` | `anthropic/claude-sonnet-4-6` |
 
 使えるモデルの id は ioti-core の `router/catalog.json`（`antigravity-cli` は `router/src/antigravity_cli.rs` の `models`）にある。
 `model` を書き換えたらサービスを再起動する。資格情報がないと、起動のログに `no credential for ...` と入れ方が出る。
+`openai/...` のように選べなくなった provider を書くと、起動のときに理由と代わりの書き方（`openai-codex/...`）を示して止まる。
 
 ## 再起動とログ
 
@@ -113,19 +124,5 @@ ssh udasaba-ai 'journalctl --user -u manami -f'
 ```
 
 起動すると `core open: ...` が、Discord に繋がると `discord: online as うだまなみ in N servers` が出る。
-トークンや API キーがないときは `ERROR manami: no Discord token ...` のように、足りないものと入れ方がログに出る。
+トークンやログインがないときは `ERROR manami: no Discord token ...` のように、足りないものと入れ方がログに出る。
 落ちても 10 秒後に systemd が起こし直す。止めるときは `systemctl --user stop manami`。
-
-## GCE の旧まなみとの関係
-
-同じトークンで二つが接続すると、両方が同じ発言に返事をする。
-旧まなみ（GCE の VM `udamanami-bot` のサービス `udamanami.service`）は止めてある。
-戻すときは、先に udasaba のサービスを止めてから旧まなみを起こす。
-
-```sh
-ssh udasaba-ai 'systemctl --user stop manami'
-gcloud compute ssh udamanami-bot --project manami-502312 --zone us-central1-a --command 'sudo systemctl start udamanami.service'
-```
-
-GCE へ自動で配置し直す GitHub Actions のワークフロー（`.github/workflows/deploy.yml`）は消した。
-旧まなみをまた配置するときは、その版を git の履歴から戻す。

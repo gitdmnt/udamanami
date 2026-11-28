@@ -1,4 +1,4 @@
-//! `manami login <codex|antigravity-cli>`: the router's subscription logins (`AuthStore::login`) on a server
+//! `manami login <codex|antigravity-cli|anthropic>`: the router's subscription logins (`AuthStore::login`) on a server
 //! without a screen. The URL goes to stdout, to be opened in a browser on another machine; what the login asks for
 //! is read from stdin.
 //!
@@ -7,6 +7,9 @@
 //!   browser shows an error page, whose address (the redirect URL) can be pasted instead.
 //! - Antigravity CLI: agy (`acp --login`) prints Google's URL and takes the code shown after the login, pasted.
 //!   The router fetches agy into `~/.ioti/antigravity-cli/bin` the first time (`PI_AGY_PATH` names another).
+//!
+//! - Claude (`anthropic`, Pro/Max): the login page shows a code after the login (or the browser lands on
+//!   localhost:54545, which `ssh -L 54545:localhost:54545` forwards); either the code or the redirect URL is pasted.
 //!
 //! The credential goes into `auth.json` (0600) with its refresh token; the service refreshes it before it expires
 //! and writes the new one back. A running service reads the file at its start only, so restart it afterwards.
@@ -56,7 +59,8 @@ fn provider(name: &str) -> anyhow::Result<&'static str> {
     match name {
         "codex" | "openai-codex" => Ok("openai-codex"),
         "antigravity-cli" | "agy" => Ok("antigravity-cli"),
-        _ => anyhow::bail!("no login for `{name}`: use `codex` or `antigravity-cli`"),
+        "anthropic" | "claude" => Ok("anthropic"),
+        _ => anyhow::bail!("no login for `{name}`: use `codex`, `antigravity-cli` or `anthropic`"),
     }
 }
 
@@ -80,6 +84,7 @@ mod tests {
     fn login_names() {
         assert_eq!(provider("codex").unwrap(), "openai-codex");
         assert_eq!(provider("antigravity-cli").unwrap(), "antigravity-cli");
-        assert!(provider("anthropic").is_err());
+        assert_eq!(provider("anthropic").unwrap(), "anthropic");
+        assert!(provider("openai").is_err());
     }
 }

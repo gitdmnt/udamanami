@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 /// The one connection: the bot id of Discord's entrance (`discord-bot-1` holds its token).
 pub const BOT: i64 = 1;
 const MAIN_KEY: &str = "manami_main_thread";
-/// The model providers: API keys (`anthropic`, `openai`, `manami set-key`) and subscriptions (`manami login`).
-pub const PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex", "antigravity-cli"];
+/// The model providers, all subscriptions (`manami login`). `anthropic` is Claude Pro/Max, not an API key.
+pub const PROVIDERS: &[&str] = &["openai-codex", "antigravity-cli", "anthropic"];
 const SOUL: &str = include_str!("../SOUL.md");
 
 /// `config.json` in the data directory. Nothing secret: the keys and the token are in the credential store.
@@ -42,7 +42,7 @@ pub struct Config {
     /// Greeted at each start.
     #[serde(default)]
     pub debug_channel: Option<String>,
-    /// Written to ioti-discord's `discord_bots` setting at each start (`allowed_users`, `guilds`, `default_mode`,
+    /// Written to ioti-discord's `discord_bots` setting at each start (`guilds`, `default_mode`,
     /// `channels`, ...); None leaves the setting as it is.
     #[serde(default)]
     pub discord: Option<ioti_discord::BotConfig>,
@@ -72,6 +72,10 @@ impl Config {
         let models = std::iter::once(&self.model).chain(self.roles.values().filter_map(|r| r.model.as_ref()));
         for m in models {
             let provider = m.split_once('/').map(|(p, _)| p);
+            anyhow::ensure!(
+                provider != Some("openai"),
+                "model `{m}`: the provider `openai` (API key) is gone; use `openai-codex` (ChatGPT subscription, `manami login codex`), e.g. `openai-codex/gpt-5.6-luna`"
+            );
             anyhow::ensure!(
                 provider.is_some_and(|p| PROVIDERS.contains(&p)),
                 "model `{m}`: the provider must be one of {PROVIDERS:?}"
@@ -196,12 +200,14 @@ mod tests {
 
     #[test]
     fn only_the_providers_models() {
-        assert!(config(r#"{"model": "openai/gpt-5.4-mini"}"#).is_ok());
+        let e = config(r#"{"model": "openai/gpt-5.4-mini"}"#).unwrap_err().to_string();
+        assert!(e.contains("openai-codex"), "{e}");
+        assert!(config(r#"{"model": "openai-codex/x", "roles": {"smol": {"model": "openai/x"}}}"#).is_err());
         assert!(config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).is_ok());
         assert!(config(r#"{"model": "openai-codex/gpt-5.6-luna"}"#).is_ok());
         assert!(config(r#"{"model": "antigravity-cli/gemini-3.8-flash"}"#).is_ok());
         assert!(config(r#"{"model": "google/gemini-3-pro"}"#).is_err());
-        assert!(config(r#"{"model": "openai/x", "roles": {"smol": {"model": "xai/grok"}}}"#).is_err());
+        assert!(config(r#"{"model": "openai-codex/x", "roles": {"smol": {"model": "xai/grok"}}}"#).is_err());
     }
 
     #[test]

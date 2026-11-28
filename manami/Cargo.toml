@@ -21,7 +21,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 regex = "1"
-# For the calculator and the dice parser, shared with `app` (`src/calc.rs`).
+# For the calculator and the dice parser (`calculator.rs`, `parser.rs`).
 dashmap = "6.1.0"
 nom = "8.0.0"
 rand = "0.9.1"

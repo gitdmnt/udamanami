@@ -1,0 +1,56 @@
+# まなみ（manami）
+
+Discord ボット「うだまなみ」。ioti-core の上に載せたホストで、Discord の入口は ioti-discord、会話と記憶とツールは core、`!` コマンドと代筆はこのクレートが持つ。
+ioti-core は隣のチェックアウト（このリポジトリと並べた `../ioti-core`）を path 依存で使う。
+
+```sh
+cd manami
+cargo build
+cargo test
+```
+
+配置と運用（udasaba での動かし方、設定、ログ）は [`../infra/udasaba/README.md`](../infra/udasaba/README.md) にある。
+
+## コマンド
+
+| コマンド | 働き |
+| --- | --- |
+| `manami`、`manami run` | データディレクトリを開き、止められるまで動く |
+| `manami set-key discord-bot-1` | Discord のボットのトークンを標準入力から読み、`auth.json` に入れる |
+| `manami login <codex\|antigravity-cli\|anthropic>` | サブスクリプションでログインする |
+
+データディレクトリは `$MANAMI_DATA_DIR`、なければ `$XDG_DATA_HOME/udamanami`、なければ `~/.local/share/udamanami`。
+`harness.db`、`auth.json`（0600）、`config.json`、`SOUL.md` が入る。
+
+## モデルとログイン
+
+`config.json` の `model` は `provider/id`。選べる provider は次の3つで、どれもサブスクリプションのログインで使う。API キーは使わない（`manami set-key openai` と `manami set-key anthropic` は廃止した）。
+
+| provider | 使うもの | ログイン |
+| --- | --- | --- |
+| `openai-codex` | ChatGPT の購読 | `manami login codex` |
+| `antigravity-cli` | Google のアカウント（Antigravity CLI） | `manami login antigravity-cli` |
+| `anthropic` | Claude Pro/Max の購読 | `manami login anthropic` |
+
+`openai/...` を書いた `config.json` は、起動のときに理由を示して止まる。
+`auth.json` に残った古い API キーは読まず、起動のときに消す。
+
+ログインは画面のない ssh 先でも通る。URL が標準出力に出るので、手元のブラウザで開き、戻ってきた値を端末に貼る。
+どれも、終わったらサービスを再起動する（`systemctl --user restart manami`）。動いているサービスは `auth.json` を起動のときにしか読まない。
+
+### Claude（anthropic）
+
+1. ssh 先で `manami login anthropic` を実行する。ポートを転送できるなら `ssh -t -L 54545:localhost:54545 <ホスト> manami login anthropic` にする。
+2. 表示された URL を手元のブラウザで開き、Claude のアカウントでログインして許可する。
+3. 転送してあれば、ブラウザが `localhost:54545` に戻ってきて、ログインが自動で終わる。
+4. 転送していないときは、ブラウザに表示されるコード、またはアドレスバーの URL（`http://localhost:54545/callback?code=...`）をまるごとコピーして、端末の `:` の待ち受けに貼って Enter を押す。
+
+### Codex（openai-codex）
+
+ChatGPT のログインは `localhost:1455` にだけ戻ってくる。`ssh -t -L 1455:localhost:1455 <ホスト> manami login codex` で転送すれば自動で終わる。
+転送しないときは、ブラウザがエラーページを出したあとのアドレス（`http://localhost:1455/auth/callback?code=...`）をまるごと貼る。
+
+### Antigravity CLI
+
+`manami login antigravity-cli` を実行し、表示された URL でログインして、最後に出るコード（またはその URL）を貼る。
+agy のバイナリは初回に router が `~/.ioti/antigravity-cli/bin` に取ってくる。

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["app", "shared"]
-default-members = ["app"]
+members = ["shared"]
 # workers/ は wasm ターゲットで wrangler / worker-build から別ビルドするため、
 # native のワークスペースからは除外する。型は shared/ を path 依存で共有する。
+# manami/ は隣の ioti-core（GitHub にまだない）を path 依存で使うので、CI で組めず、自分のワークスペースを持つ。
 exclude = ["workers", "manami"]
