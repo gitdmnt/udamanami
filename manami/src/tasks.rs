@@ -1,0 +1,558 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use futures::{FutureExt, future::BoxFuture};
+use ioti_core::agent::{self, Attribution, LoopParams, Tool, ToolCx, ToolOutput};
+use ioti_core::{Core, platform, thread};
+use ioti_router::{Content, Context, Message, StopReason, StreamOptions, SystemBlock, ToolDef};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::host::BOT;
+
+const NAMES: [&str; 4] = ["task_create", "task_list", "task_get", "task_cancel"];
+const CODING: [&str; 6] = ["read", "write", "edit", "grep", "glob", "bash"];
+
+type Running = Arc<Mutex<HashMap<i64, CancellationToken>>>;
+
+#[derive(Serialize)]
+struct Task {
+    id: i64,
+    thread_id: i64,
+    request: String,
+    status: String,
+    result: Option<String>,
+    created_at: i64,
+    finished_at: Option<i64>,
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
+        request: r.get(2)?,
+        status: r.get(3)?,
+        result: r.get(4)?,
+        created_at: r.get(5)?,
+        finished_at: r.get(6)?,
+    })
+}
+
+pub fn recover(core: &Core) -> anyhow::Result<()> {
+    core.db.with(|c| {
+        let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'manami_tasks')", [], |r| r.get(0))?;
+        if exists {
+            c.execute("UPDATE manami_tasks SET status = 'failed', result = 'Interrupted by restart', finished_at = ?1 WHERE status = 'running'", [ioti_core::now_ms()])?;
+        }
+        Ok(())
+    })
+}
+
+pub fn register(core: &Arc<Core>) -> anyhow::Result<()> {
+    core.db.with(|c| {
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS manami_tasks (
+            id INTEGER PRIMARY KEY, owner_thread INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+            request TEXT NOT NULL, status TEXT NOT NULL, result TEXT,
+            created_at INTEGER NOT NULL, finished_at INTEGER
+        );",
+        )?;
+        Ok(())
+    })?;
+    let running: Running = Arc::default();
+    for name in NAMES {
+        let running = running.clone();
+        core.tools.register(
+            name,
+            Arc::new(
+                move |core: &Arc<Core>,
+                      turn: &ioti_core::tools::Turn<'_>|
+                      -> Option<Arc<dyn Tool>> {
+                    Some(Arc::new(TaskTool {
+                        name,
+                        core: core.clone(),
+                        owner: turn.thread_id,
+                        channel: turn.channel.cloned(),
+                        running: running.clone(),
+                    }))
+                },
+            ),
+        );
+    }
+    Ok(())
+}
+
+struct TaskTool {
+    name: &'static str,
+    core: Arc<Core>,
+    owner: i64,
+    channel: Option<thread::Channel>,
+    running: Running,
+}
+
+impl Tool for TaskTool {
+    fn def(&self) -> ToolDef {
+        let (description, parameters) = match self.name {
+            "task_create" => (
+                "Delegate a request to a background coding agent. Its result will be sent to this channel.",
+                json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."}},"required":["request"]}),
+            ),
+            "task_list" => (
+                "List background tasks created in this conversation.",
+                json!({"type":"object","properties":{}}),
+            ),
+            "task_get" => (
+                "Get the status and result of a background task in this conversation.",
+                json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}),
+            ),
+            _ => (
+                "Cancel a running background task in this conversation.",
+                json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}),
+            ),
+        };
+        ToolDef {
+            name: self.name.into(),
+            description: description.into(),
+            parameters,
+        }
+    }
+
+    fn call<'a>(&'a self, args: Value, _cx: &'a ToolCx) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            match self.execute(args) {
+                Ok(value) => ToolOutput::text(value.to_string()),
+                Err(e) => ToolOutput::error(format!("{e:#}")),
+            }
+        })
+    }
+}
+
+impl TaskTool {
+    fn execute(&self, args: Value) -> anyhow::Result<Value> {
+        match self.name {
+            "task_create" => {
+                let request = args
+                    .get("request")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("request must be a nonempty string"))?;
+                let target = self
+                    .channel
+                    .as_ref()
+                    .map(|c| (c.platform.clone(), c.address.clone()))
+                    .or_else(|| {
+                        platform::main_reply_to(&self.core, BOT).map(|t| (t.platform, t.channel))
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))?;
+                let setup = self.core.turn_setup(self.owner)?;
+                let model = self
+                    .core
+                    .catalog
+                    .get(&setup.model)
+                    .ok_or_else(|| anyhow::anyhow!("unknown model `{}`", setup.model))?;
+                let thread_id = thread::create(&self.core, None)?;
+                let msg = Message::User {
+                    content: vec![Content::Text {
+                        text: request.into(),
+                    }],
+                    timestamp: ioti_core::now_ms(),
+                };
+                thread::append_input(&self.core, thread_id, &msg, "system")?;
+                let id = self.core.db.with(|c| {
+                    c.execute("INSERT INTO manami_tasks (owner_thread, thread_id, request, status, created_at) VALUES (?1, ?2, ?3, 'running', ?4)", params![self.owner, thread_id, request, ioti_core::now_ms()])?;
+                    Ok(c.last_insert_rowid())
+                })?;
+                let cancel = CancellationToken::new();
+                self.running.lock().unwrap().insert(id, cancel.clone());
+                let core = self.core.clone();
+                let running = self.running.clone();
+                self.core.spawn(async move {
+                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, model, setup.effort, cancel, msg))
+                        .catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("agent panicked")));
+                    let (status, text) = match result {
+                        Ok(text) => ("done", text),
+                        Err(e) => ("failed", format!("{e:#}")),
+                    };
+                    let changed = core.db.with(|c| Ok(c.execute("UPDATE manami_tasks SET status = ?1, result = ?2, finished_at = ?3 WHERE id = ?4 AND status = 'running'", params![status, text, ioti_core::now_ms(), id])?));
+                    running.lock().unwrap().remove(&id);
+                    match changed {
+                        Ok(1) => {
+                            let address = platform::Address { channel: target.1, reply_to: None };
+                            let message = format!("タスク #{id}（{status}）\n{text}");
+                            if let Err(e) = platform::send_text(&core, BOT, &target.0, &address, &message).await {
+                                tracing::error!("task {id} result delivery: {e:#}");
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::error!("task {id} completion: {e:#}"),
+                    }
+                });
+                Ok(json!({"id": id, "status": "running"}))
+            }
+            "task_list" => {
+                let tasks = self.core.db.with(|c| {
+                    let mut q = c.prepare("SELECT id, thread_id, request, status, result, created_at, finished_at FROM manami_tasks WHERE owner_thread = ?1 ORDER BY id DESC")?;
+                    let tasks = q.query_map([self.owner], row)?.collect::<Result<Vec<_>, _>>()?;
+                    Ok(tasks)
+                })?;
+                Ok(json!(tasks))
+            }
+            "task_get" | "task_cancel" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("id must be an integer"))?;
+                if self.name == "task_cancel" {
+                    let running = self.running.lock().unwrap();
+                    let changed = self.core.db.with(|c| Ok(c.execute("UPDATE manami_tasks SET status = 'cancelled', finished_at = ?1 WHERE id = ?2 AND owner_thread = ?3 AND status = 'running'", params![ioti_core::now_ms(), id, self.owner])?))?;
+                    if changed == 0 {
+                        anyhow::bail!("task not found or not running");
+                    }
+                    if let Some(token) = running.get(&id) {
+                        token.cancel();
+                    }
+                }
+                let task = self.core.db.with(|c| Ok(c.query_row("SELECT id, thread_id, request, status, result, created_at, finished_at FROM manami_tasks WHERE id = ?1 AND owner_thread = ?2", params![id, self.owner], row).optional()?))?.ok_or_else(|| anyhow::anyhow!("task not found"))?;
+                Ok(json!(task))
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+async fn run(
+    core: &Arc<Core>,
+    id: i64,
+    thread_id: i64,
+    model: ioti_router::Model,
+    effort: Option<ioti_router::Effort>,
+    cancel: CancellationToken,
+    msg: Message,
+) -> anyhow::Result<String> {
+    let cwd = core.data_dir.join("tasks").join(id.to_string());
+    std::fs::create_dir_all(&cwd)?;
+    let turn = ioti_core::tools::Turn {
+        thread_id,
+        channel: None,
+        speakers: &[],
+    };
+    let tools: Vec<_> = CODING
+        .iter()
+        .map(|name| {
+            core.tools
+                .make(name, core, &turn)
+                .ok_or_else(|| anyhow::anyhow!("missing tool {name}"))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input. Do not create containers, clone repositories, create branches or commits, inspect diffs, push, use gh, or create pull requests.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
+    let params = LoopParams {
+        llm: core.llm.clone(),
+        model,
+        tools,
+        opts: StreamOptions {
+            session_id: Some(format!("thread-{thread_id}")),
+            reasoning: effort,
+            ..Default::default()
+        },
+        max_steps: 200,
+        tool_cx: ToolCx {
+            thread_id,
+            cwd,
+            cancel,
+            spill_dir: None,
+            model: None,
+        },
+        attribution: Attribution {
+            thread_kind: "task".into(),
+            scope: None,
+        },
+        slot: None,
+    };
+    let stop = agent::run(core, thread_id, &mut ctx, &params).await?;
+    anyhow::ensure!(stop == StopReason::Stop, "agent stopped with {stop:?}");
+    let result = ctx
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::Assistant { content, .. } => Some(
+                content
+                    .iter()
+                    .filter_map(|c| match c {
+                        Content::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default();
+    anyhow::ensure!(!result.trim().is_empty(), "agent returned no result");
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ioti_core::agent::testutil;
+    use ioti_core::platform::{Address, Audience, Outgoing, Platform};
+    use ioti_core::scopes::{self, ScopeRef};
+    use ioti_core::tools::Turn;
+    use ioti_router::{Catalog, ScriptedLlm};
+
+    #[derive(Default)]
+    struct Fake(Mutex<Vec<(Address, String)>>);
+
+    impl Platform for Fake {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn audience(&self, _: i64) -> Audience {
+            Audience::default()
+        }
+        fn channel_tools(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn online(&self, _: i64) -> bool {
+            true
+        }
+        fn send<'a>(
+            &'a self,
+            _: i64,
+            to: &'a Address,
+            out: Outgoing,
+        ) -> BoxFuture<'a, anyhow::Result<()>> {
+            self.0.lock().unwrap().push((to.clone(), out.text));
+            Box::pin(async { Ok(()) })
+        }
+        fn typing(&self, _: i64, _: &Address, _: bool) {}
+    }
+
+    fn setup(llm: Arc<ScriptedLlm>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(Catalog::from_models(vec![testutil::model(128_000)]));
+        let core =
+            Core::open_in_memory_with(dir.path().into(), llm, catalog, &[&ioti_discord::SCHEMA])
+                .unwrap();
+        core.set_setup(Arc::new(testutil::Fixed(testutil::turn_setup(dir.path()))))
+            .unwrap();
+        let owner = thread::create(&core, None).unwrap();
+        let fake = Arc::new(Fake::default());
+        platform::register(&core, fake.clone());
+        (dir, core, owner, fake)
+    }
+
+    fn tool(core: &Arc<Core>, owner: i64, name: &'static str) -> TaskTool {
+        TaskTool {
+            name,
+            core: core.clone(),
+            owner,
+            channel: Some(thread::Channel {
+                platform: "fake".into(),
+                address: "1/123".into(),
+                label: "test".into(),
+            }),
+            running: Arc::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn registration_and_slash_tool_add() {
+        let (_dir, core, owner, _) = setup(Arc::new(ScriptedLlm::new([])));
+        recover(&core).unwrap();
+        let turn = Turn {
+            thread_id: owner,
+            channel: None,
+            speakers: &[],
+        };
+        for name in NAMES {
+            assert!(core.tools.make(name, &core, &turn).is_none());
+        }
+        let no_table: bool = core
+            .db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='manami_tasks')",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(!no_table);
+        register(&core).unwrap();
+        for name in NAMES {
+            assert!(core.tools.make(name, &core, &turn).is_some());
+        }
+        let scope = ScopeRef::new(scopes::THREAD, owner);
+        ioti_core::tools::lists::set(&core, scope, Some(&[])).unwrap();
+        let cx = ioti_core::slash::CommandCx::owner_in(owner);
+        ioti_core::slash::run_in_channel(
+            &core,
+            &cx,
+            "/tool add task_create task_list task_get task_cancel",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let list = ioti_core::tools::lists::get(&core, scope).unwrap().unwrap();
+        for name in NAMES {
+            assert!(list.contains(&name.to_string()));
+        }
+        for name in CODING {
+            assert!(!list.contains(&name.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn executes_in_own_thread_and_delivers_result() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::tool_call(
+                "call1",
+                "write",
+                json!({"path":"output.txt", "content":"worked"}),
+            ),
+            ScriptedLlm::text("completed"),
+        ]));
+        let (dir, core, owner, fake) = setup(llm.clone());
+        register(&core).unwrap();
+        let channel = thread::Channel {
+            platform: "fake".into(),
+            address: "1/123".into(),
+            label: "test".into(),
+        };
+        let turn = Turn {
+            thread_id: owner,
+            channel: Some(&channel),
+            speakers: &[],
+        };
+        let create = core.tools.make("task_create", &core, &turn).unwrap();
+        let cx = ToolCx {
+            thread_id: owner,
+            cwd: dir.path().into(),
+            cancel: CancellationToken::new(),
+            spill_dir: None,
+            model: None,
+        };
+        let out = create.call(json!({"request":"perform work"}), &cx).await;
+        assert!(!out.is_error);
+        let Content::Text { text } = &out.content[0] else {
+            panic!("expected text")
+        };
+        let id = serde_json::from_str::<Value>(text).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        for _ in 0..100 {
+            if !fake.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let getter = tool(&core, owner, "task_get");
+        let task = getter.execute(json!({"id":id})).unwrap();
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["result"], "completed");
+        assert_ne!(task["thread_id"], owner);
+        assert_eq!(
+            std::fs::read_to_string(
+                dir.path()
+                    .join("tasks")
+                    .join(id.to_string())
+                    .join("output.txt")
+            )
+            .unwrap(),
+            "worked"
+        );
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.channel, "1/123");
+        assert!(sent[0].1.contains("completed"));
+        let seen = llm.seen.lock().unwrap();
+        let names: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
+        for name in CODING {
+            assert!(names.contains(&name));
+        }
+        assert_eq!(names.len(), CODING.len());
+        assert_eq!(
+            tool(&core, owner, "task_list")
+                .execute(json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            tool(&core, owner + 100, "task_get")
+                .execute(json!({"id":id}))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_and_recover_running_tasks() {
+        let (_dir, core, owner, fake) = setup(Arc::new(ScriptedLlm::new([])));
+        register(&core).unwrap();
+        let mut t = tool(&core, owner, "task_create");
+        let running = t.running.clone();
+        let id = t.execute(json!({"request":"cancel me"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        t.name = "task_cancel";
+        assert_eq!(t.execute(json!({"id":id})).unwrap()["status"], "cancelled");
+        assert!(running.lock().unwrap()[&id].is_cancelled());
+        assert!(t.execute(json!({"id":id})).is_err());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(fake.0.lock().unwrap().is_empty());
+        core.db.with(|c| { c.execute("INSERT INTO manami_tasks (owner_thread, thread_id, request, status, created_at) VALUES (?1, 100, 'interrupted', 'running', 1)", [owner])?; Ok(()) }).unwrap();
+        recover(&core).unwrap();
+        let list = tool(&core, owner, "task_list").execute(json!({})).unwrap();
+        assert_eq!(list[0]["status"], "failed");
+        assert_eq!(list[0]["result"], "Interrupted by restart");
+        assert_eq!(list[1]["status"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn failure_is_sent_to_captured_main_channel() {
+        let (_dir, core, owner, fake) = setup(Arc::new(ScriptedLlm::new([ScriptedLlm::text("")])));
+        register(&core).unwrap();
+        platform::set_main_reply_to(
+            &core,
+            BOT,
+            Some(platform::ReplyTo {
+                platform: "fake".into(),
+                channel: "1/original".into(),
+            }),
+        );
+        let mut create = tool(&core, owner, "task_create");
+        create.channel = None;
+        let id = create.execute(json!({"request":"work"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        platform::set_main_reply_to(
+            &core,
+            BOT,
+            Some(platform::ReplyTo {
+                platform: "fake".into(),
+                channel: "1/other".into(),
+            }),
+        );
+        for _ in 0..100 {
+            if !fake.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let task = tool(&core, owner, "task_get")
+            .execute(json!({"id":id}))
+            .unwrap();
+        assert_eq!(task["status"], "failed");
+        assert!(task["result"].as_str().unwrap().contains("no result"));
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0.channel, "1/original");
+        assert!(sent[0].1.contains("failed"));
+    }
+}

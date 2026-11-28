@@ -14,6 +14,7 @@ mod commands;
 mod host;
 mod login;
 mod switch;
+mod tasks;
 
 // Ported as they were from the old serenity bot; kept as they were, so left out of clippy's style checks.
 #[allow(clippy::all, dead_code)]
@@ -139,6 +140,10 @@ fn run(dir: PathBuf) -> anyhow::Result<()> {
             &[&ioti_discord::SCHEMA],
             |core| host::register(core, config.clone()),
         )?;
+        tasks::recover(&core)?;
+        if config.tasks {
+            tasks::register(&core)?;
+        }
         tracing::info!(
             "core open: data {}, bot `{}`, model {}",
             dir.display(),

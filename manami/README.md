@@ -22,6 +22,14 @@ cargo test
 データディレクトリは `$MANAMI_DATA_DIR`、なければ `$XDG_DATA_HOME/udamanami`、なければ `~/.local/share/udamanami`。
 `harness.db`、`auth.json`（0600）、`config.json`、`SOUL.md` が入る。
 
+## タスク
+
+データディレクトリの `config.json` に `"tasks": true` を設定すると、`task_create`、`task_list`、`task_get`、`task_cancel` を使える。省略時は無効。
+Discord の会話に追加するときは `/tool add task_create task_list task_get task_cancel` を使う。
+サブエージェントは依頼時のモデルと effort を使い、タスクごとの作業ディレクトリで動き、結果を依頼元のチャンネルへ送る。
+ファイル操作と `bash` はサブエージェントだけに渡す。`bash` は既存の sandbox 設定に従う。
+実行中に再起動したタスクは失敗として記録される。
+
 ## モデルとログイン
 
 `config.json` の `model` は `provider/id`。選べる provider は次の3つで、どれもサブスクリプションのログインで使う。API キーは使わない（`manami set-key openai` と `manami set-key anthropic` は廃止した）。

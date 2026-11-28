@@ -43,6 +43,8 @@ pub struct Config {
     /// `channels`, ...); None leaves the setting as it is.
     #[serde(default)]
     pub discord: Option<ioti_discord::BotConfig>,
+    #[serde(default)]
+    pub tasks: bool,
 }
 
 fn default_name() -> String {
@@ -138,7 +140,12 @@ impl Setup for Host {
             roles: c.roles.clone(),
             soul: c.soul(core),
             cwd: core.data_dir.join("work"),
-            without: Vec::new(),
+            without: if c.tasks {
+                ["read", "write", "edit", "grep", "glob", "bash"]
+                    .into_iter().map(str::to_string).collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -235,8 +242,14 @@ mod tests {
             catalog,
         )
         .unwrap();
-        let config = config(r#"{"model": "openai-codex/x"}"#).unwrap();
-        let host = Host { config: Arc::new(RwLock::new(config)) };
+        let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
+        let host = Host { config: Arc::new(RwLock::new(settings)) };
         assert!(host.turn(&core, 1).unwrap().without.is_empty());
+        let config = config(r#"{"model": "openai-codex/x", "tasks": true}"#).unwrap();
+        let host = Host { config: Arc::new(RwLock::new(config)) };
+        let without = host.turn(&core, 1).unwrap().without;
+        for name in ["read", "write", "edit", "grep", "glob", "bash"] {
+            assert!(without.contains(&name.to_string()));
+        }
     }
 }
