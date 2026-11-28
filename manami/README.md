@@ -24,7 +24,7 @@ cargo test
 
 ## タスク
 
-データディレクトリの `config.json` に `"tasks": true` を設定すると、`task_create`、`task_list`、`task_get`、`task_cancel` を使える。省略時は無効。
+`task_create`、`task_list`、`task_get`、`task_cancel` は常にレジストリに登録される。
 Discord の会話に追加するときは `/tool add task_create task_list task_get task_cancel` を使う。
 サブエージェントは依頼時のモデルと effort を使い、タスクごとの作業ディレクトリで動き、結果を依頼元のチャンネルへ送る。
 ファイル操作と `bash` はサブエージェントだけに渡す。`bash` は既存の sandbox 設定に従う。

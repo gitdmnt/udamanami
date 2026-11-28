@@ -43,8 +43,6 @@ pub struct Config {
     /// `channels`, ...); None leaves the setting as it is.
     #[serde(default)]
     pub discord: Option<ioti_discord::BotConfig>,
-    #[serde(default)]
-    pub tasks: bool,
 }
 
 fn default_name() -> String {
@@ -140,12 +138,8 @@ impl Setup for Host {
             roles: c.roles.clone(),
             soul: c.soul(core),
             cwd: core.data_dir.join("work"),
-            without: if c.tasks {
-                ["read", "write", "edit", "grep", "glob", "bash"]
-                    .into_iter().map(str::to_string).collect()
-            } else {
-                Vec::new()
-            },
+            without: ["read", "write", "edit", "grep", "glob", "bash"]
+                .into_iter().map(str::to_string).collect(),
         })
     }
 
@@ -233,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn turns_hold_no_tool_back() {
+    fn turns_exclude_coding_tools() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Arc::new(ioti_router::Catalog::load(&dir.path().join("custom-models.json")).unwrap());
         let core = Core::open_in_memory(
@@ -244,9 +238,6 @@ mod tests {
         .unwrap();
         let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
         let host = Host { config: Arc::new(RwLock::new(settings)) };
-        assert!(host.turn(&core, 1).unwrap().without.is_empty());
-        let config = config(r#"{"model": "openai-codex/x", "tasks": true}"#).unwrap();
-        let host = Host { config: Arc::new(RwLock::new(config)) };
         let without = host.turn(&core, 1).unwrap().without;
         for name in ["read", "write", "edit", "grep", "glob", "bash"] {
             assert!(without.contains(&name.to_string()));

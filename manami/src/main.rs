@@ -141,9 +141,7 @@ fn run(dir: PathBuf) -> anyhow::Result<()> {
             |core| host::register(core, config.clone()),
         )?;
         tasks::recover(&core)?;
-        if config.tasks {
-            tasks::register(&core)?;
-        }
+        tasks::register(&core)?;
         tracing::info!(
             "core open: data {}, bot `{}`, model {}",
             dir.display(),
