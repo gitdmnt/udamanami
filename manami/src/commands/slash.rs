@@ -25,6 +25,10 @@ pub(super) const USAGES: &[(&str, &str)] = &[
     ("/listvar", "定義された変数の一覧を表示するよ！"),
     ("/isprime <n>", "nが素数かどうかを判定するよ！"),
     ("/bf <code> [input]", "まなみはいんたぷりた？　なんだよ！"),
+    ("/jail <user> [term]", "不届き者を収監して 見せます・袋とじ・管理 以外のカテゴリで喋れなくするよ！"),
+    ("/unjail <user>", "収監を解除するよ！"),
+    ("/allowreply [rate]", "まなみがこのチャンネルで自分から話に参加する確率を設定するよ！"),
+    ("/clear", "チャンネルの会話ログを忘れるよ！"),
     ("/model [name]", "まなみのモデルを変える"),
     ("/effort [level]", "まなみの reasoning effort を変える"),
 ];
@@ -38,6 +42,7 @@ fn opt(name: &str, description: &str, required: bool) -> HostOption {
         description: description.into(),
         required,
         choices: Vec::new(),
+        ..Default::default()
     }
 }
 

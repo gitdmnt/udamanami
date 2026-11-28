@@ -24,7 +24,11 @@ use crate::calculator::{self, EvalContext, EvalResult};
 use crate::host::Config;
 use crate::parser::{Dice, parse_dice};
 
+mod allowreply;
+mod clear;
+mod jail;
 mod slash;
+mod unjail;
 
 const VARS_KEY: &str = "manami_vars";
 const ROOMS_KEY: &str = "manami_rooms";
@@ -61,6 +65,17 @@ pub fn register(core: &Arc<Core>, config: &Config) {
     };
     if let Err(e) = slash::register(core, &hook) {
         tracing::warn!("slash commands: {e:#}");
+    }
+    let debug_channel = config.debug_channel.clone();
+    let results = [
+        ("/jail and /unjail", jail::register(core, debug_channel)),
+        ("/allowreply", allowreply::register(core)),
+        ("/clear", clear::register(core)),
+    ];
+    for (name, result) in results {
+        if let Err(e) = result {
+            tracing::warn!("{name}: {e:#}");
+        }
     }
     platform::set_hook(core, Arc::new(hook));
 }

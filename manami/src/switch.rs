@@ -118,6 +118,7 @@ fn command(
             description: option_description.into(),
             required: false,
             choices,
+            ..Default::default()
         }],
         run: Arc::new(run),
     }
@@ -275,6 +276,7 @@ mod tests {
             channel_id: "c".into(),
             guild_id: None,
             options,
+            rest: ioti_discord::rest(&rig.core, 1),
         })
         .await
         .unwrap()

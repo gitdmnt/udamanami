@@ -73,6 +73,20 @@ cargo test
 - 変数は全ユーザー共有で、ホストの DB（`harness.db` の設定 `manami_vars`）に、値と作成者の表示名を保存する。旧 D1 のデータの移行はしていない。
 - ioti-discord のホストコマンドは文字列の引数だけなので、旧コマンドが Discord に任せていた整数の検証（`/dice` と `/isprime` の範囲）はコマンド側でする。
 
+### 収監、反応、文脈のコマンド（`/jail` ほか）
+
+| コマンド | 引数 |
+| --- | --- |
+| `/jail` | `user`、`term`（刑期の秒数。0 から 3600、既定 15） |
+| `/unjail` | `user` |
+| `/allowreply` | `rate`（反応確率 0 から 100。なければ反応の許可を切り替える） |
+| `/clear` | なし |
+
+- `/jail` は環境変数 `JAIL_MARK_ROLE_ID` と `JAIL_MAIN_ROLE_ID` の2つのロールを付け、刑期のあとに外して、実行したチャンネルに知らせる。2つのどちらかが未設定なら何もしない。
+- 収監中の人はホストの DB（設定 `manami_jail`）に残す。旧と同じく起動のたびに全員を恩赦し、接続が済んだところで残っている人のロールを外して、`debug_channel` に知らせる。ioti-discord の `Rest` はメンバーの一覧もロールの確認もできないので、手でロールを付けた人は恩赦も `/unjail` もされない。
+- `/allowreply` はチャンネルの `mode` と `reply_rate`（ioti-discord の `set_channel`）を書き換える。割合ありは `listen` でその確率、なしは `listen` と `mention` の切り替え（割合はそのまま）。設定のないチャンネルは `default_mode` に従う（旧は debug チャンネルだけ反応した）。
+- `/clear` はそのチャンネルのスレッドで新しいエポックを始め、それ以前の発言を文脈から外す。`!clear` とその別名は作っていない。
+
 ### Claude（anthropic）
 
 1. ssh 先で `manami login anthropic` を実行する。ポートを転送できるなら `ssh -t -L 54545:localhost:54545 <ホスト> manami login anthropic` にする。
