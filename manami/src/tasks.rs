@@ -13,7 +13,16 @@ use tokio_util::sync::CancellationToken;
 use crate::host::BOT;
 
 const NAMES: [&str; 4] = ["task_create", "task_list", "task_get", "task_cancel"];
-const CODING: [&str; 6] = ["read", "write", "edit", "grep", "glob", "bash"];
+const AGENT_TOOLS: [&str; 8] = [
+    "read",
+    "write",
+    "edit",
+    "grep",
+    "glob",
+    "bash",
+    "web_fetch",
+    "web_search",
+];
 
 type Running = Arc<Mutex<HashMap<i64, CancellationToken>>>;
 
@@ -96,7 +105,7 @@ impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
         let (description, parameters) = match self.name {
             "task_create" => (
-                "Delegate a request to a background coding agent. Its result will be sent to this channel.",
+                "Delegate substantial work to a background agent, including writing programs, creating and running scripts, and research. The agent can read and write files, run bash and python3 in a sandbox, and fetch and search the web. You cannot use bash or Python yourself, so delegate work requiring them to task_create. Its result will be sent to this channel.",
                 json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."}},"required":["request"]}),
             ),
             "task_list" => (
@@ -238,7 +247,7 @@ async fn run(
         channel: None,
         speakers: &[],
     };
-    let tools: Vec<_> = CODING
+    let tools: Vec<_> = AGENT_TOOLS
         .iter()
         .map(|name| {
             core.tools
@@ -401,7 +410,7 @@ mod tests {
         for name in NAMES {
             assert!(list.contains(&name.to_string()));
         }
-        for name in CODING {
+        for name in AGENT_TOOLS {
             assert!(!list.contains(&name.to_string()));
         }
     }
@@ -471,10 +480,19 @@ mod tests {
         assert!(sent[0].1.contains("completed"));
         let seen = llm.seen.lock().unwrap();
         let names: Vec<_> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
-        for name in CODING {
-            assert!(names.contains(&name));
-        }
-        assert_eq!(names.len(), CODING.len());
+        assert_eq!(
+            names,
+            [
+                "read",
+                "write",
+                "edit",
+                "grep",
+                "glob",
+                "bash",
+                "web_fetch",
+                "web_search"
+            ]
+        );
         assert_eq!(
             tool(&core, owner, "task_list")
                 .execute(json!({}))
