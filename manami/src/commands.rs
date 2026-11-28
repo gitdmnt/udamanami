@@ -31,6 +31,7 @@ mod channel;
 mod chat;
 mod clear;
 mod jail;
+mod history;
 mod slash;
 mod unjail;
 
@@ -78,6 +79,7 @@ pub fn register(core: &Arc<Core>, config: &Config) {
         ("/calcsay", calcsay::register(core, &hook)),
         ("/channel", channel::register(core, &hook)),
         ("/cclemon", cclemon::register(core)),
+        ("/imakita, /summarize and /fetch", history::register(core)),
     ];
     for (name, result) in results {
         if let Err(e) = result {
