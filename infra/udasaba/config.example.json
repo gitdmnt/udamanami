@@ -7,6 +7,7 @@
   "debug_channel": "1245427348698824784",
   "discord": {
     "guilds": ["1066468273568362496"],
-    "default_mode": "mention"
+    "default_mode": "mention",
+    "role": "1066469915458011198"
   }
 }
