@@ -1,0 +1,34 @@
+name: deploy
+
+# Runs on udasaba's self-hosted runner. Never add pull_request triggers: the repository is public.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-udasaba
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, udasaba]
+    steps:
+      # clean: false keeps manami/target between builds.
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      # manami/Cargo.toml expects ioti-core next to the repository (../../ioti-core from manami/).
+      - name: Fetch ioti-core at the pinned revision
+        run: |
+          rev=$(tr -d '[:space:]' < infra/udasaba/ioti-core.rev)
+          dir=$(dirname "$GITHUB_WORKSPACE")/ioti-core
+          [ -d "$dir/.git" ] || git init -q "$dir"
+          git -C "$dir" fetch --depth 1 https://github.com/gitdmnt/ioti-core.git "$rev"
+          git -C "$dir" checkout -q --force FETCH_HEAD
+          git -C "$dir" clean -fdxq
+      - name: Deploy
+        run: infra/udasaba/deploy-local.sh
