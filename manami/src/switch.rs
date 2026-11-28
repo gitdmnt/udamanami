@@ -297,11 +297,13 @@ mod tests {
         assert_eq!(json["model"], "openai-codex/gpt-5.6-terra");
         assert_eq!(json["effort"], "low");
         assert_eq!(json["default_channel"], "9"); // the rest of the file is kept
-        let c = rig.config.read().unwrap();
-        assert_eq!(
-            (c.model.as_str(), c.effort),
-            ("openai-codex/gpt-5.6-terra", Some(Effort::Low))
-        );
+        {
+            let c = rig.config.read().unwrap();
+            assert_eq!(
+                (c.model.as_str(), c.effort),
+                ("openai-codex/gpt-5.6-terra", Some(Effort::Low))
+            );
+        }
         // The turns read the same settings, so the next turn runs on them.
         let host = crate::host::Host { config: rig.config.clone() };
         let turn = ioti_core::Setup::turn(&host, &rig.core, 1).unwrap();
