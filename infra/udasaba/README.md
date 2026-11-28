@@ -11,7 +11,7 @@ ioti-core の上で動くまなみ（`manami/`）を、udasaba（自宅の Debia
 | ユニット | `~/.config/systemd/user/manami.service`（`manami.service` の写し） |
 | データ | `~/.local/share/udamanami/`（`harness.db`、`config.json`、`SOUL.md`、`auth.json`） |
 | 資格情報 | `~/.local/share/udamanami/auth.json`（権限 0600。macOS 以外では Keychain を使わない） |
-| ビルド用のソース | `~/src/udamanami`（ioti-core は cargo が GitHub から取得する） |
+| ビルド用のソース | `~/src/udamanami` と `~/src/ioti-core`（隣り合わせに置く） |
 
 `ai` アカウントは linger が有効なので、ログインしていなくてもサービスは動き続ける。
 
@@ -21,26 +21,29 @@ main に変更が入ると、`.github/workflows/deploy.yml` が udasaba の self
 trigger は main への push と、手で動かす `workflow_dispatch` だけにしてある。公開リポジトリなので `pull_request` 系は使わない。
 runner は `ai` アカウントで動かし、linger を有効にしておく（`systemctl --user` と rootless の podman を使うため）。
 
-ジョブは `actions/checkout` でこのリポジトリを取得し、`infra/udasaba/deploy-local.sh` を実行する。
-udasaba には git が無いが、`actions/checkout` は REST で取得するので動く。
+ジョブは udamanami を checkout し、ioti-core を `infra/udasaba/ioti-core.rev` の版で、リポジトリの隣（`manami/Cargo.toml` の `../../ioti-core` の指す場所）に取得してから、`infra/udasaba/deploy-local.sh` を実行する。
 `deploy-local.sh` は rootless の podman で Rust の公式イメージ（Debian 13 版）の中でビルドし、実行ファイルとユニットを置いてサービスを再起動し、起動のログを出す。
-ioti-core は `manami/Cargo.toml` で固定した git の依存なので、コンテナの中の cargo が取得する。
-udasaba にはツールチェーンも git も入れない。
-cargo のレジストリは podman のボリューム `manami-cargo` に、ビルドの成果物は `~/.cache/manami-target` に残るので、2回目からのビルドは速い（checkout は作業ディレクトリを毎回消すので、成果物は checkout の外に置く）。
+udasaba にはツールチェーンを入れない。
+cargo のレジストリは podman のボリューム `manami-cargo` に、ビルドの成果物は checkout 先の `manami/target` に残るので、2回目からのビルドは速い。
 `config.json` は、ないときだけ `config.example.json` から作る。
 runner のサービスにはログインのセッションがないので、`deploy-local.sh` が `XDG_RUNTIME_DIR`（`/run/user/<uid>`）と `DBUS_SESSION_BUS_ADDRESS` を補う。
 
-ioti-core の版を上げるときは、`manami/Cargo.toml` の `rev` を書き換える PR を出す（`Cargo.lock` も更新する）。その PR が main に入ると deploy が走る。
+### ioti-core の版
+
+ioti-core の版は `infra/udasaba/ioti-core.rev` に、コミットの SHA を1行で書いて固定する。
+ioti-core を更新して deploy するときは、ioti-core の変更を main に入れたあと、このリポジトリで `ioti-core.rev` をその SHA に書き換える PR を出す。
+その PR が main に入ると deploy が走る。ioti-core 側の push では deploy は走らない。
 
 ### Mac から手で送る
 
-runner を通さずに試すときは、Mac で、このリポジトリのチェックアウトから実行する。
+runner を通さずに試すときは、Mac で、このリポジトリと ioti-core が隣り合わせにある状態（`~/programs/udamanami` と `~/programs/ioti-core`、手元の版がそのまま使われる）から実行する。
 
 ```sh
 infra/udasaba/deploy.sh
 ```
 
 ソースを tar で `~/src` に送り（udasaba には rsync がない）、ssh で udasaba 上の `deploy-local.sh` を動かす。
+`deploy-local.sh` は udasaba 上で直接動かしてもよい（リポジトリと ioti-core が隣り合わせにあること）。
 
 ## 設定
 
