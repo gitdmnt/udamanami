@@ -25,9 +25,10 @@ cargo test
 ## タスク
 
 `task_create`、`task_list`、`task_get`、`task_cancel` は常にレジストリに登録される。
-Discord の会話に追加するときは `/tool add task_create task_list task_get task_cancel` を使う。
+まなみの会話はツールの一覧がなければ、レジストリの全ツールを使える。新しいチャンネルにも一覧を設けない。
+既存の会話に一覧がある場合はそのまま維持し、Discord の `/tool` で変更できる。
+ファイル操作と `bash` も使える。`bash` は既存の sandbox 設定に従う。
 サブエージェントは依頼時のモデルと effort を使い、タスクごとの作業ディレクトリで動き、結果を依頼元のチャンネルへ送る。
-ファイル操作と `bash` はサブエージェントだけに渡す。`bash` は既存の sandbox 設定に従う。
 実行中に再起動したタスクは失敗として記録される。
 
 ## モデルとログイン

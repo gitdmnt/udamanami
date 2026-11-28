@@ -368,6 +368,10 @@ mod tests {
     }
 
     fn setup(llm: Arc<ScriptedLlm>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
+        setup_with_effort(llm, None)
+    }
+
+    fn setup_with_effort(llm: Arc<ScriptedLlm>, effort: Option<ioti_router::Effort>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
         let dir = tempfile::tempdir().unwrap();
         let mut alternate = testutil::model(128_000);
         alternate.id = "alternate".into();
@@ -378,8 +382,9 @@ mod tests {
         let core =
             Core::open_in_memory_with(dir.path().into(), llm, catalog, &[&ioti_discord::SCHEMA])
                 .unwrap();
-        core.set_setup(Arc::new(testutil::Fixed(testutil::turn_setup(dir.path()))))
-            .unwrap();
+        let mut setup = testutil::turn_setup(dir.path());
+        setup.effort = effort;
+        core.set_setup(Arc::new(testutil::Fixed(setup))).unwrap();
         let owner = thread::create(&core, None).unwrap();
         let fake = Arc::new(Fake::default());
         platform::register(&core, fake.clone());
@@ -406,10 +411,7 @@ mod tests {
             ScriptedLlm::text("done"),
             ScriptedLlm::text("done"),
         ]));
-        let (dir, core, owner, fake) = setup(llm.clone());
-        let mut setup = testutil::turn_setup(dir.path());
-        setup.effort = Some(ioti_router::Effort::Low);
-        core.set_setup(Arc::new(testutil::Fixed(setup))).unwrap();
+        let (_dir, core, owner, fake) = setup_with_effort(llm.clone(), Some(ioti_router::Effort::Low));
         register(&core).unwrap();
         let create = tool(&core, owner, "task_create");
         let def = create.def();
@@ -590,14 +592,14 @@ mod tests {
         assert_eq!(
             names,
             [
-                "read",
-                "write",
-                "edit",
-                "grep",
-                "glob",
                 "bash",
+                "edit",
+                "glob",
+                "grep",
+                "read",
                 "web_fetch",
-                "web_search"
+                "web_search",
+                "write"
             ]
         );
         assert_eq!(

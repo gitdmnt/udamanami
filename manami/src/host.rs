@@ -1,10 +1,4 @@
-//! The host side of the Core: one bot (`BOT`), its settings (`Config`), its conversations (`Setup`) and its one
-//! Discord connection (`ioti_discord::Connections`).
-//!
-//! Conversations: the main one (the owners' DMs and their mentions in servers that are not public) on a thread kept
-//! in the setting `MAIN_KEY`, and one per channel of the public servers (`thread::ensure_channel`, the channel's
-//! tool list from ioti-discord). Every turn runs with the same model and SOUL.md; `/model` and `/effort` change the
-//! model and the effort between turns (`switch`).
+//! The host side of the Core: settings, conversations and the Discord connection.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -138,8 +132,7 @@ impl Setup for Host {
             roles: c.roles.clone(),
             soul: c.soul(core),
             cwd: core.data_dir.join("work"),
-            without: ["read", "write", "edit", "grep", "glob", "bash"]
-                .into_iter().map(str::to_string).collect(),
+            without: vec![],
         })
     }
 
@@ -167,7 +160,14 @@ impl Setup for Host {
         channel: &thread::Channel,
         initial: &[String],
     ) -> anyhow::Result<i64> {
-        thread::ensure_channel(core, channel, initial)
+        static CHANNEL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = CHANNEL_LOCK.lock().unwrap();
+        let existing = thread::find_channel(core, channel)?;
+        let id = thread::ensure_channel(core, channel, initial)?;
+        if existing.is_none() {
+            thread::set_tools(core, id, None)?;
+        }
+        Ok(id)
     }
 
     fn connection(&self, core: &Core, thread_id: i64) -> Option<i64> {
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn turns_exclude_coding_tools() {
+    fn turns_exclude_no_tools() {
         let dir = tempfile::tempdir().unwrap();
         let catalog = Arc::new(ioti_router::Catalog::load(&dir.path().join("custom-models.json")).unwrap());
         let core = Core::open_in_memory(
@@ -238,9 +238,31 @@ mod tests {
         .unwrap();
         let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
         let host = Host { config: Arc::new(RwLock::new(settings)) };
-        let without = host.turn(&core, 1).unwrap().without;
-        for name in ["read", "write", "edit", "grep", "glob", "bash"] {
-            assert!(without.contains(&name.to_string()));
+        assert!(host.turn(&core, 1).unwrap().without.is_empty());
+    }
+
+    #[test]
+    fn new_channels_have_no_tool_list_and_existing_lists_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Arc::new(ioti_router::Catalog::load(&dir.path().join("custom-models.json")).unwrap());
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            catalog,
+        ).unwrap();
+        let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
+        let host = Host { config: Arc::new(RwLock::new(settings)) };
+        let channel = thread::Channel { platform: "discord".into(), address: "1/2".into(), label: "test".into() };
+        let id = host.channel_thread(&core, BOT, &channel, &["web_search".into()]).unwrap();
+        assert_eq!(thread::tools(&core, id).unwrap(), None);
+        let allowed = ioti_core::tools::lists::allowed(&core, &ioti_core::tools::Turn {
+            thread_id: id, channel: Some(&channel), speakers: &[],
+        }).unwrap();
+        for name in ["read", "write", "edit", "grep", "glob", "bash", "task_create"] {
+            assert!(allowed.permits(name));
         }
+        thread::set_tools(&core, id, Some(&["web_search".into()])).unwrap();
+        assert_eq!(host.channel_thread(&core, BOT, &channel, &[]).unwrap(), id);
+        assert_eq!(thread::tools(&core, id).unwrap(), Some(vec!["web_search".into()]));
     }
 }
