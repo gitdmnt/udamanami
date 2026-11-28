@@ -54,6 +54,25 @@ cargo test
 ログインは画面のない ssh 先でも通る。URL が標準出力に出るので、手元のブラウザで開き、戻ってきた値を端末に貼る。
 どれも、終わったらサービスを再起動する（`systemctl --user restart manami`）。動いているサービスは `auth.json` を起動のときにしか読まない。
 
+### 計算と遊びのコマンド（`/calc` ほか）
+
+旧まなみのスラッシュコマンドを、同じ名前で再実装している。`!` コマンド（`!calc` など）と同じ処理で、変数も共有する。
+
+| コマンド | 引数 |
+| --- | --- |
+| `/calc` | `expr`（数式） |
+| `/var` | `name`（変数名）、`expr`（式）。`_` は保存しない |
+| `/varbulk` | `definitions`（`name=expr` を `;` で区切る。コードブロックも可） |
+| `/deletevar` | `names`（空白区切りで複数） |
+| `/listvar` | なし |
+| `/dice` | `literal`（`2d6 <= 9`）、または `num`、`dice`、`operator`、`operand` |
+| `/isprime` | `n` |
+| `/bf` | `code`、`input` |
+| `/ping`、`/help` | なし |
+
+- 変数は全ユーザー共有で、ホストの DB（`harness.db` の設定 `manami_vars`）に、値と作成者の表示名を保存する。旧 D1 のデータの移行はしていない。
+- ioti-discord のホストコマンドは文字列の引数だけなので、旧コマンドが Discord に任せていた整数の検証（`/dice` と `/isprime` の範囲）はコマンド側でする。
+
 ### Claude（anthropic）
 
 1. ssh 先で `manami login anthropic` を実行する。ポートを転送できるなら `ssh -t -L 54545:localhost:54545 <ホスト> manami login anthropic` にする。

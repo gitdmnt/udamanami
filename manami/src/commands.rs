@@ -24,6 +24,8 @@ use crate::calculator::{self, EvalContext, EvalResult};
 use crate::host::Config;
 use crate::parser::{Dice, parse_dice};
 
+mod slash;
+
 const VARS_KEY: &str = "manami_vars";
 const ROOMS_KEY: &str = "manami_rooms";
 /// The variable `!calc` binds without keeping it.
@@ -39,14 +41,16 @@ struct Var {
 /// Serializes read-modify-write of the two settings.
 static SETTINGS: Mutex<()> = Mutex::new(());
 
+#[derive(Clone)]
 struct Manami {
     core: Weak<Core>,
-    vars: EvalContext,
+    /// Shared by every clone (the hook, the slash commands): a variable bound by one is seen by the others.
+    vars: Arc<EvalContext>,
     default_channel: Option<String>,
 }
 
 pub fn register(core: &Arc<Core>, config: &Config) {
-    let vars = EvalContext::new();
+    let vars = Arc::new(EvalContext::new());
     for (name, v) in stored::<Var>(core, VARS_KEY) {
         vars.insert(name, v.value);
     }
@@ -55,6 +59,9 @@ pub fn register(core: &Arc<Core>, config: &Config) {
         vars,
         default_channel: config.default_channel.clone(),
     };
+    if let Err(e) = slash::register(core, &hook) {
+        tracing::warn!("slash commands: {e:#}");
+    }
     platform::set_hook(core, Arc::new(hook));
 }
 
@@ -150,11 +157,7 @@ impl InputHook for Manami {
             id: msg.author.id.clone(),
             name: msg.author.name.clone(),
         };
-        let me = Manami {
-            core: self.core.clone(),
-            vars: self.vars.clone(),
-            default_channel: self.default_channel.clone(),
-        };
+        let me = self.clone();
         let platform = platform.to_string();
         let channel = msg.channel.address.clone();
         let task = core.clone();
@@ -250,20 +253,21 @@ const COMMANDS: &[(&str, &[&str], &str, &str)] = &[
     ("channel", &[], "!channel [#channel]", "代筆先のチャンネルを指定するよ！"),
 ];
 
+/// `usage` and `description` rows, the usages padded to one column.
+fn rows<'a>(rows: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> String {
+    let width = rows.clone().map(|r| r.0.chars().count() + 1).max().unwrap_or(0).max(21);
+    (rows.map(|(usage, desc)| format!("{usage}{}{desc}", " ".repeat(width - usage.chars().count())))).collect::<Vec<_>>().join("\n")
+}
+
 fn help() -> String {
-    let width = COMMANDS.iter().map(|c| c.2.chars().count() + 1).max().unwrap_or(0).max(21);
-    let rows: Vec<String> = (COMMANDS.iter())
-        .map(|(_, _, usage, desc)| {
-            let pad = width - usage.chars().count();
-            format!("{usage}{}{desc}", " ".repeat(pad))
-        })
-        .collect();
     format!(
         "# まなみの自己紹介だよ！\n\
          ## 代筆機能があるよ！\nまなみは代筆ができるよ！　DMに送ってもらったメッセージを`!channel`で指定されたチャンネルに転送するよ！\n\
          ## おはなしもできるよ！\nサーバーではまなみにメンションして話しかけてね！\n\
+         ## まなみはスラッシュコマンドに対応しているよ！\n```\n{}\n```\n\
          ## コマンドもあるよ！\nサーバーでは `@まなみ !dice` みたいにメンションしてから使ってね！\n```\n{}\n```",
-        rows.join("\n")
+        rows(slash::USAGES.iter().copied()),
+        rows(COMMANDS.iter().map(|c| (c.2, c.3)))
     )
 }
 
@@ -477,7 +481,7 @@ fn isprime(n: u64) -> String {
     let mut factors = Vec::new();
     let mut m = n;
     let mut p = 2;
-    while n > 1 && p * p <= m {
+    while n > 1 && u128::from(p) * u128::from(p) <= u128::from(m) {
         while m.is_multiple_of(p) {
             m /= p;
             factors.push(p);
@@ -621,7 +625,7 @@ mod tests {
     fn manami(core: &Arc<Core>) -> Manami {
         Manami {
             core: Arc::downgrade(core),
-            vars: EvalContext::new(),
+            vars: Arc::new(EvalContext::new()),
             default_channel: Some("100".into()),
         }
     }
