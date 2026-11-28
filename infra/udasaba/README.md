@@ -34,7 +34,7 @@ cargo のレジストリは podman のボリューム `manami-cargo` に、ビ�
 
 | 項目 | 意味 |
 | --- | --- |
-| `model` | `provider/id`。`anthropic/...` か `openai/...` だけを受け付ける |
+| `model` | `provider/id`。provider は `openai`、`anthropic`、`openai-codex`、`antigravity-cli` のどれか（下の「モデルの指定」） |
 | `effort` | 推論の強さ（`off`、`low`、`medium`、`high` など）。省略で指定なし |
 | `roles` | 裏方の呼び出し（`smol`、`judge` など）のモデル。省略で `model` を使う |
 | `tools` | core の選べるツール（ファイル、シェル、ウェブ、画像）のうち使わせるもの。既定は `web_search` と `web_fetch` |
@@ -51,6 +51,7 @@ cargo のレジストリは podman のボリューム `manami-cargo` に、ビ�
 ```sh
 ssh -t udasaba-ai '~/.local/bin/manami set-key discord-bot-1'   # Discord のボットのトークン
 ssh -t udasaba-ai '~/.local/bin/manami set-key openai'          # または anthropic
+ssh udasaba-ai 'systemctl --user restart manami'
 ```
 
 手元のファイルから流すときは次のようにする（値は画面に出ない）。
@@ -60,6 +61,48 @@ sed -n 's/^DISCORD_TOKEN=//p' app/deploy/udamanami.env | ssh udasaba-ai '~/.loca
 ```
 
 入れたあとはサービスを再起動する。
+動いているサービスは `auth.json` を起動のときにしか読まないので、再起動しないと新しい資格情報を使わない。
+
+## サブスクリプションでのログイン（Codex と Antigravity CLI）
+
+API キーの代わりに、ChatGPT のサブスクリプション（Codex）か Antigravity CLI（Google のアカウント）でログインできる。
+得た資格情報はリフレッシュトークンと一緒に同じ `auth.json`（0600）に入り、期限が近づくとサービスが自分で更新して書き戻す。
+
+### Codex
+
+ChatGPT のログインは `localhost:1455` にしか戻ってこないので、Mac のブラウザから udasaba に届くようにポートを転送する。
+
+```sh
+ssh -t -L 1455:localhost:1455 udasaba-ai '~/.local/bin/manami login codex && systemctl --user restart manami'
+```
+
+表示された URL を Mac のブラウザで開いてログインすると、転送を通ってログインが終わる。
+Mac で 1455 番を別のもの（ioti のアプリのログインなど）が使っていて転送できないときは、`-L` なしで実行し、ログインのあとにブラウザが開けなかったページのアドレス（`http://localhost:1455/auth/callback?code=...`）をまるごと貼る。
+
+### Antigravity CLI
+
+```sh
+ssh -t udasaba-ai '~/.local/bin/manami login antigravity-cli && systemctl --user restart manami'
+```
+
+表示された URL を Mac のブラウザで開いてログインし、最後に表示されるコード（またはその URL）を貼る。
+Antigravity CLI のモデルは、要求のたびに agy のバイナリを子プロセスで動かす。
+agy は初回に router が `~/.ioti/antigravity-cli/bin/<版>/agy` に自分で取ってくる（その後は 1 日ごとに新しい版を確かめる）ので、手で入れなくてよい。
+別の場所の agy を使うときは、ユニットに `Environment=PI_AGY_PATH=/path/to/agy` を足す。
+
+### モデルの指定
+
+`config.json` の `model` は `provider/id` で書き、provider は次の4つから選ぶ。
+
+| provider | 資格情報 | 例 |
+| --- | --- | --- |
+| `openai` | `manami set-key openai` | `openai/gpt-5.6-luna` |
+| `anthropic` | `manami set-key anthropic` | `anthropic/claude-sonnet-4-6` |
+| `openai-codex` | `manami login codex` | `openai-codex/gpt-5.6-luna` |
+| `antigravity-cli` | `manami login antigravity-cli` | `antigravity-cli/gemini-3.8-flash` |
+
+使えるモデルの id は ioti-core の `router/catalog.json`（`antigravity-cli` は `router/src/antigravity_cli.rs` の `models`）にある。
+`model` を書き換えたらサービスを再起動する。資格情報がないと、起動のログに `no credential for ...` と入れ方が出る。
 
 ## 再起動とログ
 

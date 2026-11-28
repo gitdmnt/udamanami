@@ -13,6 +13,7 @@ ioti-core = { path = "../../ioti-core/core" }
 ioti-discord = { path = "../../ioti-core/discord" }
 ioti-router = { path = "../../ioti-core/router" }
 anyhow = "1"
+futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

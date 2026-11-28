@@ -4,12 +4,15 @@
 //! - `manami` (or `manami run`): opens the Core in the data directory and runs until killed.
 //! - `manami set-key <provider>`: reads a secret from stdin into the credential store (`anthropic`, `openai`,
 //!   `discord-bot-1`). Off macOS the store is `auth.json`, mode 0600, in the data directory.
+//! - `manami login <codex|antigravity-cli>`: a subscription login into the same store (`login`); the router refreshes
+//!   the token before it expires and writes the new one back there.
 //!
 //! The data directory is `$MANAMI_DATA_DIR`, else `$XDG_DATA_HOME/udamanami`, else `~/.local/share/udamanami`. It
 //! holds `harness.db`, `auth.json`, `config.json` (`host::Config`) and `SOUL.md`.
 
 mod commands;
 mod host;
+mod login;
 
 #[path = "../../app/src/calculator.rs"]
 #[allow(clippy::all, dead_code)]
@@ -43,6 +46,7 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 
 fn open_auth(dir: &std::path::Path) -> anyhow::Result<Arc<AuthStore>> {
     std::fs::create_dir_all(dir)?;
+    ioti_router::auth::codex_version::init(dir);
     let auth = AuthStore::open(&dir.join("auth.json"), KEYCHAIN_SERVICE)
         .with_context(|| format!("opening the credential store in {}", dir.display()))?;
     Ok(Arc::new(auth))
@@ -63,7 +67,10 @@ fn main() -> anyhow::Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["run"] => run(dir),
         ["set-key", provider] => set_key(&dir, provider),
-        _ => anyhow::bail!("usage: manami [run] | manami set-key <provider>"),
+        ["login", provider] => login::run(&dir, open_auth(&dir)?, provider),
+        _ => anyhow::bail!(
+            "usage: manami [run] | manami set-key <provider> | manami login <codex|antigravity-cli>"
+        ),
     }
 }
 
@@ -122,8 +129,13 @@ async fn check_credentials(auth: &AuthStore, config: &host::Config) {
     }
     let provider = config.model.split('/').next().unwrap_or_default();
     if auth.credential(provider).await.is_none() {
+        let how = match provider {
+            "openai-codex" => "manami login codex".to_string(),
+            "antigravity-cli" => "manami login antigravity-cli".to_string(),
+            p => format!("manami set-key {p}"),
+        };
         tracing::error!(
-            "no API key for `{provider}` (the model {}): turns will fail. Store it with `manami set-key {provider}`.",
+            "no credential for `{provider}` (the model {}): turns will fail. Store it with `{how}`.",
             config.model
         );
     }

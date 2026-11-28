@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 /// The one connection: the bot id of Discord's entrance (`discord-bot-1` holds its token).
 pub const BOT: i64 = 1;
 const MAIN_KEY: &str = "manami_main_thread";
+/// The model providers: API keys (`anthropic`, `openai`, `manami set-key`) and subscriptions (`manami login`).
+pub const PROVIDERS: &[&str] = &["anthropic", "openai", "openai-codex", "antigravity-cli"];
 const SOUL: &str = include_str!("../SOUL.md");
 
 /// `config.json` in the data directory. Nothing secret: the keys and the token are in the credential store.
@@ -23,7 +25,7 @@ const SOUL: &str = include_str!("../SOUL.md");
 pub struct Config {
     #[serde(default = "default_name")]
     pub name: String,
-    /// `provider/id`, Anthropic or OpenAI.
+    /// `provider/id` of `PROVIDERS`.
     pub model: String,
     #[serde(default)]
     pub effort: Option<ioti_router::Effort>,
@@ -65,14 +67,14 @@ impl Config {
         Ok(config)
     }
 
-    /// Only Anthropic and OpenAI models.
+    /// Only the models of `PROVIDERS`.
     fn check(&self) -> anyhow::Result<()> {
         let models = std::iter::once(&self.model).chain(self.roles.values().filter_map(|r| r.model.as_ref()));
         for m in models {
             let provider = m.split_once('/').map(|(p, _)| p);
             anyhow::ensure!(
-                matches!(provider, Some("anthropic" | "openai")),
-                "model `{m}`: only `anthropic/...` and `openai/...` are supported"
+                provider.is_some_and(|p| PROVIDERS.contains(&p)),
+                "model `{m}`: the provider must be one of {PROVIDERS:?}"
             );
         }
         Ok(())
@@ -193,9 +195,11 @@ mod tests {
     }
 
     #[test]
-    fn only_anthropic_and_openai_models() {
+    fn only_the_providers_models() {
         assert!(config(r#"{"model": "openai/gpt-5.4-mini"}"#).is_ok());
         assert!(config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).is_ok());
+        assert!(config(r#"{"model": "openai-codex/gpt-5.6-luna"}"#).is_ok());
+        assert!(config(r#"{"model": "antigravity-cli/gemini-3.8-flash"}"#).is_ok());
         assert!(config(r#"{"model": "google/gemini-3-pro"}"#).is_err());
         assert!(config(r#"{"model": "openai/x", "roles": {"smol": {"model": "xai/grok"}}}"#).is_err());
     }
