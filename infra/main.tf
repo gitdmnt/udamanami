@@ -4,7 +4,7 @@
 # Compute Engine インスタンス本体はここでは管理しない。デプロイのたびに
 # GitHub Actions が user-data(cloud-init)を書き換えて reset する運用のため、
 # Terraform 管理にすると毎回差分が出て衝突する。インスタンスが存在しなければ
-# ワークフローが自己プロビジョニングする(.github/workflows/deploy.yml 参照)。
+# ワークフローが自己プロビジョニングしていた(.github/workflows/deploy.yml は削除済み)。
 
 data "google_project" "this" {
   project_id = var.project_id

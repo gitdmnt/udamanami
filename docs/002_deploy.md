@@ -1,3 +1,6 @@
+> この GCE の配置は廃止した。`main` への push で配置する `.github/workflows/deploy.yml` は消してあり、以下の手順は履歴として残す。
+> いまのまなみは udasaba で動く（[[infra/udasaba/README.md]]）。
+
 ## 概要
 
 うだまなみは現状以下の手順でGoogle Compute Engine上にデプロイされる。

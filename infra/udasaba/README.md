@@ -127,4 +127,5 @@ ssh udasaba-ai 'systemctl --user stop manami'
 gcloud compute ssh udamanami-bot --project manami-502312 --zone us-central1-a --command 'sudo systemctl start udamanami.service'
 ```
 
-`main` への push で GitHub Actions が GCE の VM を作り直すと旧まなみが起きるので、切り替えのあとはそのワークフローを止める。
+GCE へ自動で配置し直す GitHub Actions のワークフロー（`.github/workflows/deploy.yml`）は消した。
+旧まなみをまた配置するときは、その版を git の履歴から戻す。
