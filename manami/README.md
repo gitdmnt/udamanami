@@ -75,7 +75,7 @@ cargo test
 
 | `/imakita` | `minutes`（何分前から。既定 60） |
 
-- `/imakita` は `src/commands/history.rs`。旧まなみは全チャンネルの発言を自前の DB に持っていたが、これは持たず、Discord から過去メッセージを読む（ioti-discord の `HostCall::rest`）。`/imakita` は直近の発言を目次つきに要約して答える。`/summarize` は前回の `/summarize` 以降（初回は24時間前から、先頭200件まで）を伝聞の形で1件の記憶（全体共有）にする。`/fetch` は覚えているより古い発言を `manami_log` テーブル（`harness.db`）に取り込む。
+- `/imakita` は `src/commands/history.rs`。旧まなみは全チャンネルの発言を自前の DB に持っていたが、これは持たず、Discord から過去メッセージを読む（ioti-discord の `HostCall::rest`）。`/imakita` は直近の発言を目次つきに要約して答える。
 - 要約のモデルは、チャンネルの会話の `smol` ロール（なければ本体のモデル）を、使える最低の effort で呼ぶ。答えは Discord の2000文字に切る。
 - 変数は全ユーザー共有で、ホストの DB（`harness.db` の設定 `manami_vars`）に、値と作成者の表示名を保存する。旧 D1 のデータの移行はしていない。
 - DM の代筆は、DM が `!` で始まらなければ代筆先（`/channel` か `!channel`、なければ `config.json` の `default_channel`）に転送する。ioti-core の入力フック（`platform::InputHook`）で足りるので、ioti-discord への追加は要らない。

@@ -4,7 +4,6 @@
 //! The model is the `smol` role of the conversation of the channel (the bot's own model without one) at the lowest
 //! effort it serves, like the old `default_model` with `low`. Answers are cut to Discord's 2,000 characters.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
