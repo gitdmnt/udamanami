@@ -273,7 +273,7 @@ async fn run(
                 .ok_or_else(|| anyhow::anyhow!("missing tool {name}"))
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input. Do not create containers, clone repositories, create branches or commits, inspect diffs, or create pull requests.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
+    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
     let params = LoopParams {
         llm: core.llm.clone(),
         model,
