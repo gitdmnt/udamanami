@@ -97,6 +97,9 @@ pub fn register(core: &Arc<Core>, config: Config) {
         tracing::warn!("writing {}: {e}", soul.display());
     }
     core.add_image_root(core.data_dir.join("work"));
+    if let Err(e) = register_comfyui(core) {
+        tracing::warn!("ComfyUI setup: {e:#}");
+    }
     if let Some(discord) = &config.discord {
         let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
         if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
@@ -110,6 +113,31 @@ pub fn register(core: &Arc<Core>, config: Config) {
         tracing::warn!("/model and /effort: {e:#}");
     }
     core.set_setup(Arc::new(Host { config })).expect("a new Core");
+}
+
+fn register_comfyui(core: &Core) -> anyhow::Result<()> {
+    let server = core.data_dir.join("comfyui_mcp.py");
+    let skill = core.data_dir.join("skills/comfyui-image-generation/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap())?;
+    std::fs::write(&server, include_str!("../comfyui_mcp.py"))?;
+    std::fs::write(&skill, include_str!("../comfyui-image-generation/SKILL.md"))?;
+    let mut config: ioti_core::mcp_config::Config = core.db.setting(ioti_core::mcp_config::KEY)?.unwrap_or_default();
+    let entry = ioti_core::mcp_config::ServerConfig {
+        name: "comfyui".into(),
+        bot_ids: vec![0],
+        connection: ioti_core::mcp_config::Connection::Stdio {
+            command: "python3".into(),
+            args: vec![server.to_string_lossy().into_owned(), core.data_dir.join("work").to_string_lossy().into_owned()],
+            env: Default::default(),
+        },
+    };
+    if let Some(existing) = config.servers.iter_mut().find(|s| s.name == entry.name) {
+        *existing = entry;
+    } else {
+        config.servers.push(entry);
+    }
+    core.db.set_setting(ioti_core::mcp_config::KEY, &config)?;
+    Ok(())
 }
 
 fn main_thread(core: &Core) -> anyhow::Result<i64> {
@@ -219,6 +247,27 @@ mod tests {
         let c = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
         assert!(c.discord.is_some());
         assert_eq!(c.roles.get("image").and_then(|r| r.model.as_deref()), Some("openai-codex/gpt-image-2"));
+    }
+
+    #[test]
+    fn comfyui_registration_preserves_other_mcp_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        let original = serde_json::json!({"servers": [{"name": "other", "bot_ids": [9], "connection": {"transport": "http", "url": "http://localhost:1234", "token": null}}], "projects": [{"project_id": 2, "server": "other", "vault_root": "/tmp", "folder": "", "brief": []}]});
+        core.db.set_setting(ioti_core::mcp_config::KEY, &original).unwrap();
+        register_comfyui(&core).unwrap();
+        register_comfyui(&core).unwrap();
+        let actual: serde_json::Value = core.db.setting(ioti_core::mcp_config::KEY).unwrap().unwrap();
+        assert_eq!(actual["servers"][0], original["servers"][0]);
+        assert_eq!(actual["projects"], original["projects"]);
+        assert_eq!(actual["servers"].as_array().unwrap().len(), 2);
+        assert_eq!(actual["servers"][1]["bot_ids"], serde_json::json!([0]));
+        assert!(dir.path().join("comfyui_mcp.py").exists());
+        assert!(dir.path().join("skills/comfyui-image-generation/SKILL.md").exists());
     }
 
     #[test]
