@@ -26,27 +26,37 @@ class ComfyTest(unittest.TestCase):
             {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}},
             {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
-            {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'save_prompt', 'arguments': {'name': 'p', 'purpose': 'test', 'positive': 'cat', 'negative': '', 'settings': {}}}},
-            {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'list_prompts', 'arguments': {}}},
+            {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'prompt', 'arguments': {'action': 'save', 'name': 'p', 'purpose': 'test', 'positive': 'cat', 'negative': '', 'settings': {}}}},
+            {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'prompt', 'arguments': {'action': 'list'}}},
         ]
         result = subprocess.run([sys.executable, str(SCRIPT), str(Path(self.tmp.name) / 'work')], input=''.join(json.dumps(m) + '\n' for m in messages), text=True, capture_output=True, check=True)
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(replies[0]['result']['protocolVersion'], '2025-03-26')
-        self.assertEqual(len(replies[1]['result']['tools']), 12)
+        tools = {tool['name']: tool for tool in replies[1]['result']['tools']}
+        self.assertEqual(set(tools), {'generate_image', 'get_image', 'get_comfyui_info', 'run_workflow', 'workflow', 'prompt'})
+        for name in ('workflow', 'prompt'):
+            self.assertEqual(tools[name]['inputSchema']['required'], ['action'])
         self.assertEqual(json.loads(replies[3]['result']['content'][0]['text'])['p']['positive'], 'cat')
 
     def test_crud_and_run(self):
         m = self.m
+        def call(tool, action, **args):
+            result = m.handle({'method': 'tools/call', 'params': {'name': tool, 'arguments': {'action': action, **args}}})
+            if result.get('isError'):
+                raise ValueError(result['content'][0]['text'])
+            text = result['content'][0]['text']
+            return json.loads(text) if action == 'list' else text
+
         with patch.object(m, 'request', return_value=json.dumps(INFO).encode()):
-            m.store('workflows', 'save', {'name': 'w', 'workflow': json.dumps(GRAPH)})
+            call('workflow', 'save', name='w', workflow=json.dumps(GRAPH))
             with self.assertRaises(ValueError):
-                m.store('workflows', 'save', {'name': 'w', 'workflow': GRAPH})
+                call('workflow', 'save', name='w', workflow=GRAPH)
             with self.assertRaises(ValueError):
-                m.store('workflows', 'update', {'name': 'w', 'workflow': {'1': {'class_type': 'bad', 'inputs': {}}}})
-            self.assertEqual(m.store('workflows', 'list', {})['w'], GRAPH)
-            m.store('workflows', 'update', {'name': 'w', 'workflow': GRAPH})
-        m.store('prompts', 'save', {'name': 'p', 'purpose': 'test', 'positive': 'cat', 'negative': '', 'settings': {'seed': 1}})
-        m.store('prompts', 'update', {'name': 'p', 'positive': 'dog'})
+                call('workflow', 'update', name='w', workflow={'1': {'class_type': 'bad', 'inputs': {}}})
+            self.assertEqual(call('workflow', 'list')['w'], GRAPH)
+            call('workflow', 'update', name='w', workflow=GRAPH)
+        call('prompt', 'save', name='p', purpose='test', positive='cat', negative='', settings={'seed': 1})
+        call('prompt', 'update', name='p', positive='dog')
         with patch.object(m, 'request', side_effect=[json.dumps(INFO).encode(), b'{"prompt_id":"abc"}']) as req:
             self.assertEqual(m.run({'name': 'w', 'prompt_name': 'p', 'parameters': {'seed': 42}}), 'abc')
             inputs = req.call_args.args[1]['prompt']['4']['inputs']
@@ -55,11 +65,14 @@ class ComfyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.expand('{{missing}}', {})
         self.assertEqual(m.expand('x {{seed}}', {'seed': 2}), 'x 2')
-        for kind, name in [('workflows', 'w'), ('prompts', 'p')]:
-            m.store(kind, 'delete', {'name': name})
-            self.assertEqual(m.store(kind, 'list', {}), {})
+        for kind, name in [('workflow', 'w'), ('prompt', 'p')]:
+            call(kind, 'delete', name=name)
+            self.assertEqual(call(kind, 'list'), {})
             with self.assertRaises(ValueError):
-                m.store(kind, 'delete', {'name': name})
+                call(kind, 'delete', name=name)
+            for action in ('save', 'update', 'delete', 'invalid'):
+                with self.assertRaises(ValueError):
+                    call(kind, action)
 
     def test_validation(self):
         m = self.m
