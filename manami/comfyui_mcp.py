@@ -1,12 +1,18 @@
+import fcntl
 import json
+import os
+import re
 import secrets
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 BASE = 'http://127.0.0.1:8000'
 WORK = Path(sys.argv[1])
+DATA = WORK.parent / 'comfyui-data'
+PLACEHOLDER = re.compile(r'{{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*}}')
 
 
 def request(path, data=None):
@@ -16,23 +22,49 @@ def request(path, data=None):
         return response.read()
 
 
+def graph_value(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict) or not value:
+        raise ValueError('workflow must be a non-empty API-format JSON object')
+    return value
+
+
+def validate(graph):
+    info = json.loads(request('/object_info'))
+    for node_id, node in graph.items():
+        if not isinstance(node, dict) or node.get('class_type') not in info:
+            raise ValueError(f'node {node_id}: unknown class_type')
+        inputs = node.get('inputs')
+        if not isinstance(inputs, dict):
+            raise ValueError(f'node {node_id}: inputs must be an object')
+        spec = info[node['class_type']].get('input', {})
+        required = spec.get('required', {})
+        allowed = {**required, **spec.get('optional', {})}
+        missing = required.keys() - inputs.keys()
+        if missing:
+            raise ValueError(f'node {node_id}: missing inputs: {sorted(missing)}')
+        for key, value in inputs.items():
+            if key not in allowed:
+                raise ValueError(f'node {node_id}: unknown input {key}')
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], int):
+                if value[0] not in graph or value[1] < 0:
+                    raise ValueError(f'node {node_id}: invalid link {key}')
+                continue
+            if isinstance(value, str) and PLACEHOLDER.search(value):
+                continue
+            kind = allowed[key][0]
+            if isinstance(kind, list) and value not in kind:
+                raise ValueError(f'node {node_id}: invalid value for {key}')
+            types = {'STRING': str, 'INT': int, 'FLOAT': (int, float), 'BOOLEAN': bool}
+            if isinstance(kind, str) and kind in types and (not isinstance(value, types[kind]) or (isinstance(value, bool) and kind in ('INT', 'FLOAT'))):
+                raise ValueError(f'node {node_id}: invalid type for {key}')
+    return graph
+
+
 def generate(args):
-    prompt = args['prompt']
-    seed = args.get('seed', secrets.randbits(50))
-    graph = {
-        '1': {'class_type': 'UNETLoader', 'inputs': {'unet_name': 'anima-turbo-v1.1.safetensors', 'weight_dtype': 'default'}},
-        '2': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': 'qwen_3_06b_base.safetensors', 'type': 'stable_diffusion', 'device': 'default'}},
-        '3': {'class_type': 'VAELoader', 'inputs': {'vae_name': 'qwen_image_vae.safetensors'}},
-        '4': {'class_type': 'CLIPTextEncode', 'inputs': {'text': prompt, 'clip': ['2', 0]}},
-        '5': {'class_type': 'CLIPTextEncode', 'inputs': {'text': args.get('negative_prompt', 'low quality, blurry, bad anatomy'), 'clip': ['2', 0]}},
-        '6': {'class_type': 'EmptyLatentImage', 'inputs': {'width': args.get('width', 1024), 'height': args.get('height', 1536), 'batch_size': 1}},
-        '7': {'class_type': 'KSampler', 'inputs': {'seed': seed, 'steps': 12, 'cfg': 1, 'sampler_name': 'er_sde', 'scheduler': 'simple', 'denoise': 1.0, 'model': ['1', 0], 'positive': ['4', 0], 'negative': ['5', 0], 'latent_image': ['6', 0]}},
-        '8': {'class_type': 'VAEDecode', 'inputs': {'samples': ['7', 0], 'vae': ['3', 0]}},
-        '9': {'class_type': 'SaveImage', 'inputs': {'images': ['8', 0], 'filename_prefix': 'manami'}},
-    }
-    result = json.loads(request('/prompt', {'prompt': graph}))
-    prompt_id = result['prompt_id']
-    return prompt_id
+    graph = graph_value(args['workflow'])
+    return json.loads(request('/prompt', {'prompt': graph}))['prompt_id']
 
 
 def get_image(args):
@@ -43,7 +75,7 @@ def get_image(args):
     entry = history[prompt_id]
     if entry.get('status', {}).get('status_str') == 'error':
         raise RuntimeError('ComfyUI generation failed: ' + json.dumps(entry['status'], ensure_ascii=False))
-    images = entry.get('outputs', {}).get('9', {}).get('images', [])
+    images = [image for output in entry.get('outputs', {}).values() for image in output.get('images', [])]
     if not images:
         raise RuntimeError('ComfyUI returned no image')
     image = images[0]
@@ -56,37 +88,143 @@ def get_image(args):
     return name
 
 
+def info(args):
+    node = args.get('node')
+    path = '/object_info' + ('/' + urllib.parse.quote(node, safe='') if node else '')
+    return json.loads(request(path))
+
+
+def store(kind, action, args):
+    DATA.mkdir(parents=True, exist_ok=True)
+    path = DATA / (kind + '.json')
+    with (DATA / (kind + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = json.loads(path.read_text()) if path.exists() else {}
+        if action == 'list':
+            return records
+        name = args['name']
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError('name must not be empty')
+        if action == 'save' and name in records:
+            raise ValueError('name already exists')
+        if action in ('update', 'delete') and name not in records:
+            raise ValueError('name not found')
+        if action == 'delete':
+            del records[name]
+        elif kind == 'workflows':
+            records[name] = validate(graph_value(args['workflow']))
+        else:
+            previous = records.get(name, {})
+            record = {key: args.get(key, previous.get(key)) for key in ('purpose', 'positive', 'negative', 'settings')}
+            if any(record[key] is None for key in record):
+                raise ValueError('purpose, positive, negative and settings are required')
+            if any(not isinstance(record[key], str) for key in ('purpose', 'positive', 'negative')) or not isinstance(record['settings'], dict):
+                raise ValueError('purpose, positive and negative must be strings; settings must be an object')
+            records[name] = record
+        fd, tmp = tempfile.mkstemp(dir=DATA, prefix='.tmp-')
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump(records, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return 'ok'
+
+
+def expand(value, params):
+    if isinstance(value, dict):
+        return {k: expand(v, params) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand(v, params) for v in value]
+    if not isinstance(value, str):
+        return value
+    def lookup(match):
+        key = match.group(1)
+        if key not in params:
+            raise ValueError(f'missing parameter: {key}')
+        return params[key]
+    match = PLACEHOLDER.fullmatch(value)
+    if match:
+        return lookup(match)
+    return PLACEHOLDER.sub(lambda m: str(lookup(m)), value)
+
+
+def run(args):
+    workflows = store('workflows', 'list', {})
+    if args['name'] not in workflows:
+        raise ValueError('workflow not found')
+    params = {}
+    if args.get('prompt_name'):
+        prompts = store('prompts', 'list', {})
+        if args['prompt_name'] not in prompts:
+            raise ValueError('prompt not found')
+        prompt = prompts[args['prompt_name']]
+        params.update(prompt['settings'])
+        params.update(positive=prompt['positive'], negative=prompt['negative'])
+    params.update(args.get('parameters', {}))
+    graph = expand(workflows[args['name']], params)
+    validate(graph)
+    return generate({'workflow': graph})
+
+
+def schema(properties, required=()):
+    return {'type': 'object', 'properties': properties, 'required': list(required)}
+
+
+S = {'type': 'string'}
+O = {'type': 'object'}
+GRAPH = {'oneOf': [O, S], 'description': 'ComfyUI API format graph as an object or JSON string'}
+TOOLS = [
+    ('generate_image', 'Submit an API-format workflow to ComfyUI. Returns prompt_id.', schema({'workflow': GRAPH}, ['workflow']), generate),
+    ('get_image', 'Return pending or the first image path relative to work.', schema({'prompt_id': S}, ['prompt_id']), get_image),
+    ('get_comfyui_info', 'Get object_info, including node definitions and model choices; optionally filter by node class.', schema({'node': S}), info),
+    ('save_workflow', 'Validate against object_info and create a named workflow.', schema({'name': S, 'workflow': GRAPH}, ['name', 'workflow']), lambda a: store('workflows', 'save', a)),
+    ('list_workflows', 'List saved workflows.', schema({}), lambda a: store('workflows', 'list', a)),
+    ('update_workflow', 'Replace and validate a named workflow.', schema({'name': S, 'workflow': GRAPH}, ['name', 'workflow']), lambda a: store('workflows', 'update', a)),
+    ('delete_workflow', 'Delete a named workflow.', schema({'name': S}, ['name']), lambda a: store('workflows', 'delete', a)),
+    ('run_workflow', 'Expand placeholders and submit a saved workflow. Parameters override saved prompt values and settings.', schema({'name': S, 'prompt_name': S, 'parameters': O}, ['name']), run),
+    ('save_prompt', 'Save a named prompt and recommended settings.', schema({'name': S, 'purpose': S, 'positive': S, 'negative': S, 'settings': O}, ['name', 'purpose', 'positive', 'negative', 'settings']), lambda a: store('prompts', 'save', a)),
+    ('list_prompts', 'List saved prompts.', schema({}), lambda a: store('prompts', 'list', a)),
+    ('update_prompt', 'Update supplied fields of a saved prompt.', schema({'name': S, 'purpose': S, 'positive': S, 'negative': S, 'settings': O}, ['name']), lambda a: store('prompts', 'update', a)),
+    ('delete_prompt', 'Delete a saved prompt.', schema({'name': S}, ['name']), lambda a: store('prompts', 'delete', a)),
+]
+
 
 def handle(message):
     method = message.get('method')
     if method == 'initialize':
-        return {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'comfyui', 'version': '1.0'}}
+        return {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'comfyui', 'version': '2.0'}}
     if method == 'tools/list':
-        return {'tools': [{'name': 'generate_image', 'description': 'Submit a non-explicit image to ComfyUI and return its prompt_id.', 'inputSchema': {'type': 'object', 'properties': {'prompt': {'type': 'string'}, 'negative_prompt': {'type': 'string'}, 'width': {'type': 'integer'}, 'height': {'type': 'integer'}, 'seed': {'type': 'integer'}}, 'required': ['prompt']}}, {'name': 'get_image', 'description': 'Check a generation by prompt_id. Returns pending or the image path relative to work.', 'inputSchema': {'type': 'object', 'properties': {'prompt_id': {'type': 'string'}}, 'required': ['prompt_id']}}]}
+        return {'tools': [{'name': n, 'description': d, 'inputSchema': s} for n, d, s, _ in TOOLS]}
     if method == 'tools/call':
         try:
             params = message['params']
-            if params['name'] == 'generate_image':
-                result = generate(params['arguments'])
-            elif params['name'] == 'get_image':
-                result = get_image(params['arguments'])
-            else:
+            func = next((f for n, _, _, f in TOOLS if n == params['name']), None)
+            if func is None:
                 raise ValueError('unknown tool')
-            return {'content': [{'type': 'text', 'text': result}]}
+            result = func(params.get('arguments', {}))
+            text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            return {'content': [{'type': 'text', 'text': text}]}
         except Exception as exc:
             return {'content': [{'type': 'text', 'text': str(exc)}], 'isError': True}
     raise ValueError('unknown method')
 
 
-for line in sys.stdin:
-    try:
-        message = json.loads(line)
-        if 'id' not in message:
-            continue
+def main():
+    for line in sys.stdin:
         try:
-            response = {'jsonrpc': '2.0', 'id': message['id'], 'result': handle(message)}
-        except Exception as exc:
-            response = {'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32603, 'message': str(exc)}}
-        print(json.dumps(response, ensure_ascii=False), flush=True)
-    except (ValueError, TypeError):
-        print(json.dumps({'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'Parse error'}}), flush=True)
+            message = json.loads(line)
+            if 'id' not in message:
+                continue
+            try:
+                response = {'jsonrpc': '2.0', 'id': message['id'], 'result': handle(message)}
+            except Exception as exc:
+                response = {'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32603, 'message': str(exc)}}
+            print(json.dumps(response, ensure_ascii=False), flush=True)
+        except (ValueError, TypeError):
+            print(json.dumps({'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'Parse error'}}), flush=True)
+
+
+if __name__ == '__main__':
+    main()
