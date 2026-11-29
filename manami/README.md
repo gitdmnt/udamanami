@@ -22,6 +22,15 @@ cargo test
 データディレクトリは `$MANAMI_DATA_DIR`、なければ `$XDG_DATA_HOME/udamanami`、なければ `~/.local/share/udamanami`。
 `harness.db`、`auth.json`（0600）、`config.json`、`SOUL.md` が入る。
 
+## 画像をDiscordに添付する
+
+`image_generate` は画像をターンのツール出力へ保存し、まなみの返信時に Discord の添付として自動投稿する。まなみがワークスペース内で PNG、JPEG、GIF、WebP を生成・編集した場合も、最終回答に `![説明](相対パス)` と書くと同じように添付される。
+
+- 添付対象はワークスペースまたは当該ターンのツール出力配下の画像だけ。外部URLとワークスペース外のパスは投稿しない。
+- Discord 側では1メッセージ当たり最大10件、各ファイルは最大8 MiBに収める。大きな画像は送信前に縮小・再エンコードする。
+- `image_generate` を使うには `roles.image.model` に画像生成対応モデルを設定する。設定例は ChatGPT 購読で使える `openai-codex/gpt-image-2` を設定している。画像生成を使わない運用では、このロールとツールを外せる。
+- `config.json` に既に `tools` を指定している運用では、`image_generate` と、ワークスペースで画像を作る場合は `read`、`write`、`edit`、`bash` を追加する。設定例はこれらを既定で有効にしている。
+
 ## モデルとログイン
 
 `config.json` の `model` は `provider/id`。選べる provider は次の3つで、どれもサブスクリプションのログインで使う。API キーは使わない（`manami set-key openai` と `manami set-key anthropic` は廃止した）。

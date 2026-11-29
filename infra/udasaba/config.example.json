@@ -2,7 +2,10 @@
   "name": "うだまなみ",
   "model": "openai-codex/gpt-5.6-luna",
   "effort": "off",
-  "tools": ["web_search", "web_fetch"],
+  "roles": {
+    "image": { "model": "openai-codex/gpt-image-2" }
+  },
+  "tools": ["web_search", "web_fetch", "read", "write", "edit", "bash", "image_generate"],
   "default_channel": "1066470646827204719",
   "debug_channel": "1245427348698824784",
   "discord": {

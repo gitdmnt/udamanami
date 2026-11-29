@@ -54,7 +54,15 @@ fn default_name() -> String {
 }
 
 fn default_tools() -> Vec<String> {
-    vec!["web_search".into(), "web_fetch".into()]
+    vec![
+        "web_search".into(),
+        "web_fetch".into(),
+        "read".into(),
+        "write".into(),
+        "edit".into(),
+        "bash".into(),
+        "image_generate".into(),
+    ]
 }
 
 impl Config {
