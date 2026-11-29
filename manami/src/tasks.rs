@@ -13,13 +13,14 @@ use tokio_util::sync::CancellationToken;
 use crate::host::BOT;
 
 const NAMES: [&str; 4] = ["task_create", "task_list", "task_get", "task_cancel"];
-const AGENT_TOOLS: [&str; 9] = [
+const AGENT_TOOLS: [&str; 10] = [
     "read",
     "write",
     "edit",
     "grep",
     "glob",
     "bash",
+    "cargo",
     "gh",
     "web_fetch",
     "web_search",
@@ -61,6 +62,7 @@ pub fn recover(core: &Core) -> anyhow::Result<()> {
 }
 
 pub fn register(core: &Arc<Core>) -> anyhow::Result<()> {
+    crate::cargo::register(core);
     crate::gh::register(core);
     core.db.with(|c| {
         c.execute_batch(
@@ -609,6 +611,7 @@ mod tests {
             names,
             [
                 "bash",
+                "cargo",
                 "edit",
                 "gh",
                 "glob",

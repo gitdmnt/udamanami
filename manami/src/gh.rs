@@ -41,7 +41,7 @@ fn validate(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn workdir(root: &Path, cwd: Option<&str>) -> anyhow::Result<(PathBuf, String)> {
+pub(crate) fn workdir(root: &Path, cwd: Option<&str>) -> anyhow::Result<(PathBuf, String)> {
     let root = root.canonicalize()?;
     let relative = Path::new(cwd.unwrap_or("."));
     if relative.is_absolute() {

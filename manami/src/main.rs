@@ -10,6 +10,7 @@
 //! The data directory is `$MANAMI_DATA_DIR`, else `$XDG_DATA_HOME/udamanami`, else `~/.local/share/udamanami`. It
 //! holds `harness.db`, `auth.json`, `config.json` (`host::Config`) and `SOUL.md`.
 
+mod cargo;
 mod commands;
 mod gh;
 mod host;

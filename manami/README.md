@@ -31,6 +31,9 @@ cargo test
 サブエージェントは依頼時のモデルと effort を使い、タスクごとの作業ディレクトリで動き、結果を依頼元のチャンネルへ送る。
 実行中に再起動したタスクは失敗として記録される。
 
+タスクの `cargo` ツールは `args` に `cargo` を除く引数の配列を渡す。例えば `{"args":["test"],"cwd":"manami"}` のように使う。`cwd` は作業ディレクトリ内の相対パスで、省略すると作業ディレクトリになる。`timeout` は任意の秒数で、省略すると時間制限はない。
+ネットワークを使える使い捨てコンテナで実行し、通常の `bash` の sandbox は変更しない。Rust の公式イメージ `docker.io/library/rust:1-trixie` を使い、レジストリ、Git の依存、ビルド成果物はそれぞれ Podman ボリューム `manami-agent-cargo-registry`、`manami-agent-cargo-git`、`manami-agent-cargo-target` に保存する。成果物は作業ディレクトリごとに分ける。コンテナには GitHub トークンやホストの Cargo 設定を渡さないため、認証が必要な依存は取得できない。
+
 ## GitHub CLI
 
 `gh` ツールは `args` に `gh` または `git` から始まる引数の配列を渡して実行する。任意の `cwd` は作業ディレクトリ内の相対パス、`timeout` は秒単位で既定 120 秒、最大 600 秒。シェルを通さず、ネットワークを使える使い捨てコンテナで動く。`gh auth` と `gh config` は使えない。

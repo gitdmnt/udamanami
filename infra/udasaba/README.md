@@ -25,6 +25,7 @@ runner は `ai` アカウントで動かし、linger を有効にしておく（
 `deploy-local.sh` は rootless の podman で Rust の公式イメージ（Debian 13 版）の中でビルドし、実行ファイルとユニットを置いてサービスを再起動し、起動のログを出す。
 udasaba にはツールチェーンを入れない。
 cargo のレジストリは podman のボリューム `manami-cargo` に、ビルドの成果物は checkout 先の `manami/target` に残るので、2回目からのビルドは速い。
+タスクの cargo ツールも既定のビルドイメージ `docker.io/library/rust:1-trixie` を使うため、専用イメージのビルドは不要。`IMAGE` を変更して配置する場合は、この公式イメージもサービスの実行ユーザーが取得できるようにする。タスク用のキャッシュは deploy 用とは別の Podman ボリュームに保存する。詳細は `manami/README.md` を参照。
 `config.json` は、ないときだけ `config.example.json` から作る。
 runner のサービスにはログインのセッションがないので、`deploy-local.sh` が `XDG_RUNTIME_DIR`（`/run/user/<uid>`）と `DBUS_SESSION_BUS_ADDRESS` を補う。
 
