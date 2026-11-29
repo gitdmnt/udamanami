@@ -118,6 +118,7 @@ pub fn register(core: &Arc<Core>, config: Config) {
     {
         tracing::warn!("writing {}: {e}", soul.display());
     }
+    core.add_image_root(core.data_dir.join("work"));
     if let Some(discord) = &config.discord {
         let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
         if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
@@ -235,5 +236,19 @@ mod tests {
         let c = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
         assert_eq!(c.tools, default_tools());
         assert!(c.discord.is_some());
+    }
+
+    #[test]
+    fn workspace_images_are_allowed_in_discord_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        )
+        .unwrap();
+        register(&core, config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).unwrap());
+
+        assert_eq!(core.image_roots(), vec![dir.path().join("work")]);
     }
 }
