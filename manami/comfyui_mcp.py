@@ -134,8 +134,12 @@ def store(kind, action, args):
 
 def manage(kind, args):
     action = args.get('action')
+    if kind == 'workflows' and action == 'run':
+        if 'name' not in args:
+            raise ValueError('missing required parameters: name')
+        return run(args)
     if action not in ('save', 'list', 'update', 'delete'):
-        raise ValueError('action must be save, list, update or delete')
+        raise ValueError('action must be save, list, update, delete' + (' or run' if kind == 'workflows' else '') + '')
     required = [] if action == 'list' else ['name']
     if kind == 'workflows' and action in ('save', 'update'):
         required.append('workflow')
@@ -191,11 +195,9 @@ S = {'type': 'string'}
 O = {'type': 'object'}
 GRAPH = {'oneOf': [O, S], 'description': 'ComfyUI API format graph as an object or JSON string'}
 TOOLS = [
-    ('generate_image', 'Submit an API-format workflow to ComfyUI. Returns prompt_id.', schema({'workflow': GRAPH}, ['workflow']), generate),
     ('get_image', 'Return pending or the first image path relative to work.', schema({'prompt_id': S}, ['prompt_id']), get_image),
     ('get_comfyui_info', 'Get object_info, including node definitions and model choices; optionally filter by node class.', schema({'node': S}), info),
-    ('workflow', 'Manage workflows: list needs only action; save and update require name and workflow; delete requires name. Save and update validate against object_info.', schema({'action': {'type': 'string', 'enum': ['save', 'list', 'update', 'delete']}, 'name': S, 'workflow': GRAPH}, ['action']), lambda a: manage('workflows', a)),
-    ('run_workflow', 'Expand placeholders and submit a saved workflow. Parameters override saved prompt values and settings.', schema({'name': S, 'prompt_name': S, 'parameters': O}, ['name']), run),
+    ('workflow', 'Manage workflows: list needs only action; run requires name, expands placeholders and submits the saved workflow to ComfyUI, returning prompt_id (optional prompt_name and parameters; parameters override saved prompt values and settings); save and update require name and workflow; delete requires name. Save and update validate against object_info.', schema({'action': {'type': 'string', 'enum': ['save', 'list', 'update', 'delete', 'run']}, 'name': S, 'workflow': GRAPH, 'prompt_name': S, 'parameters': O}, ['action']), lambda a: manage('workflows', a)),
     ('prompt', 'Manage prompts: list needs only action; save requires name, purpose, positive, negative and settings; update requires name and changes supplied fields; delete requires name.', schema({'action': {'type': 'string', 'enum': ['save', 'list', 'update', 'delete']}, 'name': S, 'purpose': S, 'positive': S, 'negative': S, 'settings': O}, ['action']), lambda a: manage('prompts', a)),
 ]
 

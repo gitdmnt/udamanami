@@ -33,7 +33,7 @@ class ComfyTest(unittest.TestCase):
         replies = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(replies[0]['result']['protocolVersion'], '2025-03-26')
         tools = {tool['name']: tool for tool in replies[1]['result']['tools']}
-        self.assertEqual(set(tools), {'generate_image', 'get_image', 'get_comfyui_info', 'run_workflow', 'workflow', 'prompt'})
+        self.assertEqual(set(tools), {'get_image', 'get_comfyui_info', 'workflow', 'prompt'})
         for name in ('workflow', 'prompt'):
             self.assertEqual(tools[name]['inputSchema']['required'], ['action'])
         self.assertEqual(json.loads(replies[3]['result']['content'][0]['text'])['p']['positive'], 'cat')
@@ -58,7 +58,7 @@ class ComfyTest(unittest.TestCase):
         call('prompt', 'save', name='p', purpose='test', positive='cat', negative='', settings={'seed': 1})
         call('prompt', 'update', name='p', positive='dog')
         with patch.object(m, 'request', side_effect=[json.dumps(INFO).encode(), b'{"prompt_id":"abc"}']) as req:
-            self.assertEqual(m.run({'name': 'w', 'prompt_name': 'p', 'parameters': {'seed': 42}}), 'abc')
+            self.assertEqual(m.manage('workflows', {'action': 'run', 'name': 'w', 'prompt_name': 'p', 'parameters': {'seed': 42}}), 'abc')
             inputs = req.call_args.args[1]['prompt']['4']['inputs']
             self.assertEqual(inputs['text'], 'dog')
             self.assertEqual(inputs['seed'], 42)
