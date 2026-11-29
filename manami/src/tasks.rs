@@ -108,7 +108,7 @@ impl Tool for TaskTool {
         let (description, parameters) = match self.name {
             "task_create" => (
                 "Delegate substantial work to a background agent. Its result will be sent to this channel.",
-                json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."},"model":{"type":"string","description":format!("Catalog model name. Defaults to the current conversation's model. Available: {}", self.core.catalog.all().iter().map(ioti_router::model_ref).collect::<Vec<_>>().join(", "))},"effort":{"type":"string","description":"Reasoning effort. Defaults to the current conversation's effort.","enum":ioti_router::Effort::ALL.map(|e| e.as_str())}},"required":["request"]}),
+                json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."},"role":{"type":"string","description":"Agent role. Defaults to code.","enum":["code","smol"]},"effort":{"type":"string","description":"Reasoning effort. Defaults to the current conversation's effort.","enum":ioti_router::Effort::ALL.map(|e| e.as_str())}},"required":["request"]}),
             ),
             "task_list" => (
                 "List background tasks created in this conversation.",
@@ -158,24 +158,13 @@ impl TaskTool {
                     })
                     .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))?;
                 let setup = self.core.turn_setup(self.owner)?;
-                let model_name = match args.get("model") {
-                    Some(value) => value
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("model must be a string"))?,
-                    None => &setup.model,
+                let role = match args.get("role") {
+                    None => "code",
+                    Some(Value::String(role)) if role == "code" || role == "smol" => role.as_str(),
+                    _ => anyhow::bail!("invalid role; available values: code, smol"),
                 };
-                let model = self.core.catalog.get(model_name).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "unknown model `{model_name}`; available models: {}",
-                        self.core
-                            .catalog
-                            .all()
-                            .iter()
-                            .map(ioti_router::model_ref)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                })?;
+                let model_name = setup.roles.get(role).and_then(|r| r.model.as_deref()).unwrap_or(&setup.model);
+                let model = self.core.catalog.get(model_name).ok_or_else(|| anyhow::anyhow!("unknown model `{model_name}` for role `{role}`"))?;
                 let effort = match args.get("effort") {
                     Some(value) => Some(
                         value
@@ -374,6 +363,10 @@ mod tests {
     }
 
     fn setup_with_effort(llm: Arc<ScriptedLlm>, effort: Option<ioti_router::Effort>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
+        setup_with_roles(llm, effort, &[("smol", "test/alternate")])
+    }
+
+    fn setup_with_roles(llm: Arc<ScriptedLlm>, effort: Option<ioti_router::Effort>, roles: &[(&str, &str)]) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
         let dir = tempfile::tempdir().unwrap();
         let mut alternate = testutil::model(128_000);
         alternate.id = "alternate".into();
@@ -385,6 +378,9 @@ mod tests {
             Core::open_in_memory_with(dir.path().into(), llm, catalog, &[&ioti_discord::SCHEMA])
                 .unwrap();
         let mut setup = testutil::turn_setup(dir.path());
+        for (role, model) in roles {
+            setup.roles.entry((*role).into()).or_default().model = Some((*model).into());
+        }
         setup.effort = effort;
         core.set_setup(Arc::new(testutil::Fixed(setup))).unwrap();
         let owner = thread::create(&core, None).unwrap();
@@ -408,6 +404,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn code_override_and_smol_fallback() {
+        let llm = Arc::new(ScriptedLlm::new([ScriptedLlm::text("done"), ScriptedLlm::text("done"), ScriptedLlm::text("done")]));
+        let (_dir, core, owner, fake) = setup_with_roles(llm, None, &[("code", "test/alternate")]);
+        register(&core).unwrap();
+        let create = tool(&core, owner, "task_create");
+        for (args, expected) in [(json!({"request":"x"}), "alternate"), (json!({"request":"x", "role":"code"}), "alternate"), (json!({"request":"x", "role":"smol"}), "m")] {
+            let id = create.execute(args).unwrap()["id"].as_i64().unwrap();
+            for _ in 0..100 {
+                if fake.0.lock().unwrap().len() >= id as usize { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let task = tool(&core, owner, "task_get").execute(json!({"id":id})).unwrap();
+            assert_eq!(task["status"], "done");
+            let (_, messages) = thread::load_live(&core, task["thread_id"].as_i64().unwrap()).unwrap();
+            assert!(messages.iter().any(|m| matches!(m, Message::Assistant { model, .. } if model == expected)));
+        }
+        let (_dir, core, owner, _) = setup_with_roles(Arc::new(ScriptedLlm::new([])), None, &[("code", "test/missing")]);
+        let error = tool(&core, owner, "task_create").execute(json!({"request":"x"})).unwrap_err().to_string();
+        assert!(error.contains("test/missing") && error.contains("code"));
+    }
+
+    #[tokio::test]
     async fn model_and_effort_selection() {
         let llm = Arc::new(ScriptedLlm::new([
             ScriptedLlm::text("done"),
@@ -417,16 +435,14 @@ mod tests {
         register(&core).unwrap();
         let create = tool(&core, owner, "task_create");
         let def = create.def();
-        assert!(
-            def.parameters["properties"]["model"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("test/alternate")
-        );
+        assert!(def.parameters["properties"].get("model").is_none());
+        assert_eq!(def.parameters["properties"]["role"]["enum"], json!(["code", "smol"]));
+        assert!(def.parameters["properties"].get("effort").is_some());
+        assert!(def.description.len() + serde_json::to_string(&def.parameters).unwrap().len() < 3000);
         for (args, expected_model, expected_effort) in [
             (json!({"request":"default"}), "m", ioti_router::Effort::Low),
             (
-                json!({"request":"override", "model":"test/alternate", "effort":"high"}),
+                json!({"request":"override", "role":"smol", "effort":"high"}),
                 "alternate",
                 ioti_router::Effort::High,
             ),
@@ -455,18 +471,16 @@ mod tests {
             );
         }
         for args in [
-            json!({"request":"x", "model":"missing"}),
+            json!({"request":"x", "role":"missing"}),
             json!({"request":"x", "effort":"invalid"}),
-            json!({"request":"x", "model":42}),
+            json!({"request":"x", "role":42}),
             json!({"request":"x", "effort":null}),
         ] {
             let error = create.execute(args.clone()).unwrap_err().to_string();
-            if args["model"] == "missing" {
-                assert!(error.contains("test/m") && error.contains("test/alternate"));
-            } else if args.get("effort").is_some() {
+            if args.get("effort").is_some() {
                 assert!(error.contains("invalid effort"));
             } else {
-                assert!(error.contains("model must be a string"));
+                assert!(error.contains("invalid role"));
             }
         }
         assert_eq!(

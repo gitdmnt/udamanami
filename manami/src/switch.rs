@@ -1,17 +1,4 @@
-//! `/model` and `/effort`: Discord's slash commands that change the bot's own model and effort (`config.json`'s `model`
-//! and `effort`, the ones the main turns run with). Anyone who may use the bot may run them; the only check is the
-//! role check ioti-discord makes before a host command.
-//!
-//! - `/model luna|terra|hydrogen|neon`: the Codex pair (`openai-codex`) and the Antigravity pair (`antigravity-cli`),
-//!   both subscriptions. A model whose provider has no login yet is refused, with the `manami login` that fixes it.
-//!   An effort the new model does not serve goes back to the new model's default (`default_effort`).
-//! - `/effort <level>`: a level the current model serves (`Catalog::efforts`). Discord's choices are fixed when the
-//!   commands are sent, so they list the levels of all four models, and the current model's own set is checked
-//!   when the command runs.
-//! - With no argument each tells the current value.
-//!
-//! A change is written to `config.json` (only its `model` and `effort`; the rest of the file stays as it is) and then
-//! to the settings the turns read, so it holds from the next turn on and after a restart.
+//! Discord model and effort settings for conversations and task roles.
 
 use std::sync::Arc;
 
@@ -73,7 +60,7 @@ fn commands(catalog: &Catalog, config: Shared) -> Vec<HostCommand> {
         .map(|m| (m.0.to_string(), m.0.to_string()))
         .collect();
     let c = config.clone();
-    let model_command = command(
+    let mut model_command = command(
         "model",
         "まなみのモデルを変える",
         "model",
@@ -81,9 +68,11 @@ fn commands(catalog: &Catalog, config: Shared) -> Vec<HostCommand> {
         choices,
         move |call| {
             let c = c.clone();
-            Box::pin(async move { model(&c, &call.core, call.options.get("model")) })
+            Box::pin(async move { model(&c, &call.core, call.options.get("model"), call.options.get("role_model")) })
         },
     );
+    model_command.options[0].choices.extend([("code".into(), "code".into()), ("smol".into(), "smol".into())]);
+    model_command.options.push(HostOption { name: "role_model".into(), description: "Role のモデル（provider/id）".into(), required: false, ..Default::default() });
     let choices = all_efforts(catalog)
         .into_iter()
         .map(|e| (e.as_str().to_string(), e.as_str().to_string()))
@@ -124,13 +113,25 @@ fn command(
     }
 }
 
-fn model(config: &Shared, core: &Core, asked: Option<&String>) -> anyhow::Result<String> {
+fn model(config: &Shared, core: &Core, asked: Option<&String>, role_model: Option<&String>) -> anyhow::Result<String> {
     let Some(asked) = asked else {
-        return Ok(format!(
-            "いまのモデルは {} だよ",
-            shown(&config.read().unwrap().model)
-        ));
+        anyhow::ensure!(role_model.is_none(), "Role を指定してね");
+        let c = config.read().unwrap();
+        let role = |name: &str| c.roles.get(name).and_then(|r| r.model.as_deref()).unwrap_or("会話のモデルを引き継ぐ");
+        return Ok(format!("いまのモデルは {} だよ\ncode: {}\nsmol: {}", shown(&c.model), role("code"), role("smol")));
     };
+    if asked == "code" || asked == "smol" {
+        let model_ref = role_model.ok_or_else(|| anyhow::anyhow!("{asked} のモデルを provider/id で指定してね"))?;
+        let model = core.catalog.get(model_ref).ok_or_else(|| anyhow::anyhow!("`{model_ref}` がカタログに無いよ"))?;
+        anyhow::ensure!(crate::host::PROVIDERS.contains(&model.provider.as_str()), "`{}` は使えないプロバイダーだよ", model.provider);
+        if !core.auth.has_credentials(&model) {
+            let login = if model.provider == "openai-codex" { "codex" } else { &model.provider };
+            return Ok(format!("{} のログインがまだだから選べないよ。サーバーで `manami login {login}` を実行して、サービスを再起動してね", model.provider));
+        }
+        update(config, &core.data_dir, |c| c.roles.entry(asked.clone()).or_default().model = Some(model_ref.clone()))?;
+        return Ok(format!("{asked} のモデルを {model_ref} に変えたよ"));
+    }
+    anyhow::ensure!(role_model.is_none(), "Role のモデルを指定するときは code または smol を選んでね");
     let Some(&(name, model_ref, login)) = MODELS.iter().find(|m| m.0 == asked) else {
         anyhow::bail!("`{asked}` というモデルは無いよ");
     };
@@ -197,8 +198,7 @@ fn model_ref(m: &ioti_router::Model) -> String {
     format!("{}/{}", m.provider, m.id)
 }
 
-/// Applies `change` to the shared settings and writes the new `model` and `effort` into `config.json`, keeping
-/// the rest of the file. Nothing changes when the file cannot be written.
+/// Saves changed settings and updates the shared configuration.
 fn update(
     config: &Shared,
     dir: &std::path::Path,
@@ -217,6 +217,15 @@ fn update(
         Some(e) => object.insert("effort".into(), serde_json::to_value(e)?),
         None => object.remove("effort"),
     };
+    if let Some(roles) = object.get_mut("roles").and_then(serde_json::Value::as_object_mut) {
+        for name in ["code", "smol"] {
+            if let Some(spec) = next.roles.get(name) {
+                roles.insert(name.into(), serde_json::to_value(spec)?);
+            }
+        }
+    } else if next.roles.contains_key("code") || next.roles.contains_key("smol") {
+        object.insert("roles".into(), serde_json::to_value(&next.roles)?);
+    }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&json)?)?;
     std::fs::rename(&tmp, &path)?;
@@ -368,19 +377,36 @@ mod tests {
     }
 
     #[test]
+    fn role_models_are_validated_saved_and_displayed() {
+        let rig = rig(r#"{"model":"openai-codex/gpt-5.6-luna","effort":"high","roles":{"judge":{"model":"openai-codex/gpt-5.6-terra"}}}"#);
+        let reference = "openai-codex/gpt-5.6-terra".to_string();
+        let code = "code".to_string();
+        let smol = "smol".to_string();
+        assert!(model(&rig.config, &rig.core, Some(&code), Some(&reference)).unwrap().contains("ログイン"));
+        assert!(model(&rig.config, &rig.core, Some(&code), Some(&"missing/model".into())).is_err());
+        login(&rig, "openai-codex");
+        for role in [&code, &smol] {
+            model(&rig.config, &rig.core, Some(role), Some(&reference)).unwrap();
+        }
+        let json = saved(rig.dir.path());
+        assert_eq!(json["roles"]["judge"]["model"], reference);
+        assert_eq!(json["roles"]["code"]["model"], reference);
+        assert_eq!(json["roles"]["smol"]["model"], reference);
+        assert_eq!(json["effort"], "high");
+        let display = model(&rig.config, &rig.core, None, None).unwrap();
+        assert!(display.contains(&format!("code: {reference}")) && display.contains(&format!("smol: {reference}")));
+    }
+
+    #[test]
     fn the_commands_and_their_choices_match_the_catalog() {
         let rig = rig(CONFIG);
         register(&rig.core, rig.config.clone()).unwrap(); // ioti-discord takes both
         let cmds = commands(&rig.core.catalog, rig.config.clone());
         let names: Vec<_> = cmds.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["model", "effort"]);
-        for c in &cmds {
-            assert_eq!(c.options.len(), 1);
-            assert!(
-                !c.options[0].required,
-                "no stage or role argument, and none is required"
-            );
-        }
+        assert_eq!(cmds[0].options.len(), 2);
+        assert_eq!(cmds[1].options.len(), 1);
+        assert!(cmds.iter().flat_map(|c| &c.options).all(|o| !o.required));
         let values = |c: &HostCommand| {
             c.options[0]
                 .choices
@@ -388,7 +414,7 @@ mod tests {
                 .map(|c| c.1.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(values(&cmds[0]), ["luna", "terra", "hydrogen", "neon"]);
+        assert_eq!(values(&cmds[0]), ["luna", "terra", "hydrogen", "neon", "code", "smol"]);
         for (name, model_ref, _) in MODELS {
             let m = rig
                 .core
