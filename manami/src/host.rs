@@ -231,6 +231,22 @@ mod tests {
         ).unwrap();
         register(&core, config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).unwrap());
         assert_eq!(core.image_roots(), vec![dir.path().join("work")]);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nimage";
+        std::fs::write(work.join("image.png"), png).unwrap();
+        std::fs::write(dir.path().join("outside.png"), png).unwrap();
+        let roots = ioti_core::reply::Roots::new(work, dir.path().join("outputs"), core.image_roots());
+        let reply = ioti_core::reply::prepare_public(
+            "![inside](image.png) ![outside](../outside.png) ![[image.png]]",
+            &[],
+            &roots,
+            ioti_core::i18n::Lang::Ja,
+        );
+        assert_eq!(reply.images.len(), 1);
+        assert_eq!(reply.images[0].data, png);
+        assert!(reply.text.contains("![outside](../outside.png)"));
+        assert!(reply.text.contains("![[image.png]]"));
     }
 
     #[test]

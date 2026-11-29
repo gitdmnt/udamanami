@@ -32,7 +32,7 @@ manami
 
 ## 画像の投稿
 
-まなみは `image_generate` で生成した画像を Discord の返信に添付できる。ワークスペース上の画像は、主の会話の返信では `![説明](相対パス)` と示すことで添付対象になるが、チャンネル会話では添付されない。設定と制限は [`manami/README.md`](manami/README.md#画像をdiscordに添付する) を参照。
+まなみは `image_generate` で生成した画像を Discord の返信に添付できる。ワークスペース上の画像も、返信で `![説明](相対パス)` と示すことで添付対象になる。設定と制限は [`manami/README.md`](manami/README.md#画像をdiscordに添付する) を参照。
 
 ## デプロイ
 
