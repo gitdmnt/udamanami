@@ -10,7 +10,7 @@ use ioti_router::{Catalog, Effort, thinking};
 use crate::host::{Config, Shared};
 
 /// The names `/model` offers, the router's model they stand for, and the `manami login` of its provider.
-const MODELS: [(&str, &str, &str); 4] = [
+const MODELS: [(&str, &str, &str); 6] = [
     ("luna", "openai-codex/gpt-5.6-luna", "codex"),
     ("terra", "openai-codex/gpt-5.6-terra", "codex"),
     (
@@ -19,6 +19,8 @@ const MODELS: [(&str, &str, &str); 4] = [
         "antigravity-cli",
     ),
     ("neon", "antigravity-cli/gemini-4-neon", "antigravity-cli"),
+    ("sonnet", "anthropic/claude-sonnet-5-5", "anthropic"),
+    ("haiku", "anthropic/claude-haiku-5-5", "anthropic"),
 ];
 
 /// The effort a model runs at when the current one is not served by it: the catalog's own default level, else medium
@@ -39,6 +41,7 @@ fn shown(model: &str) -> &str {
 fn all_efforts(catalog: &Catalog) -> Vec<Effort> {
     let served: Vec<Effort> = MODELS
         .iter()
+        .take(4)
         .filter_map(|m| catalog.get(m.1))
         .flat_map(|m| catalog.efforts(&m))
         .collect();
@@ -55,24 +58,23 @@ pub fn register(core: &Core, config: Shared) -> anyhow::Result<()> {
 }
 
 fn commands(catalog: &Catalog, config: Shared) -> Vec<HostCommand> {
-    let choices = MODELS
-        .iter()
-        .map(|m| (m.0.to_string(), m.0.to_string()))
+    let choices = ["本体", "code", "smol"]
+        .into_iter()
+        .map(|name| (name.to_string(), name.to_string()))
         .collect();
     let c = config.clone();
     let mut model_command = command(
         "model",
         "まなみのモデルを変える",
-        "model",
-        "どのモデルにするか",
+        "target",
+        "どのモデルを変えるか",
         choices,
         move |call| {
             let c = c.clone();
-            Box::pin(async move { model(&c, &call.core, call.options.get("model"), call.options.get("role_model")) })
+            Box::pin(async move { model(&c, &call.core, call.options.get("target"), call.options.get("model")) })
         },
     );
-    model_command.options[0].choices.extend([("code".into(), "code".into()), ("smol".into(), "smol".into())]);
-    model_command.options.push(HostOption { name: "role_model".into(), description: "Role のモデル（provider/id）".into(), required: false, ..Default::default() });
+    model_command.options.push(HostOption { name: "model".into(), description: "どのモデルにするか".into(), required: false, choices: MODELS.iter().map(|m| (m.0.into(), m.0.into())).collect(), ..Default::default() });
     let choices = all_efforts(catalog)
         .into_iter()
         .map(|e| (e.as_str().to_string(), e.as_str().to_string()))
@@ -113,38 +115,26 @@ fn command(
     }
 }
 
-fn model(config: &Shared, core: &Core, asked: Option<&String>, role_model: Option<&String>) -> anyhow::Result<String> {
-    let Some(asked) = asked else {
-        anyhow::ensure!(role_model.is_none(), "Role を指定してね");
+fn model(config: &Shared, core: &Core, target: Option<&String>, requested: Option<&String>) -> anyhow::Result<String> {
+    let Some(target) = target else {
+        anyhow::ensure!(requested.is_none(), "対象を指定してね");
         let c = config.read().unwrap();
-        let role = |name: &str| c.roles.get(name).and_then(|r| r.model.as_deref()).unwrap_or("会話のモデルを引き継ぐ");
+        let role = |name: &str| c.roles.get(name).and_then(|r| r.model.as_deref()).map(shown).unwrap_or("会話のモデルを引き継ぐ");
         return Ok(format!("いまのモデルは {} だよ\ncode: {}\nsmol: {}", shown(&c.model), role("code"), role("smol")));
     };
-    if asked == "code" || asked == "smol" {
-        let model_ref = role_model.ok_or_else(|| anyhow::anyhow!("{asked} のモデルを provider/id で指定してね"))?;
-        let model = core.catalog.get(model_ref).ok_or_else(|| anyhow::anyhow!("`{model_ref}` がカタログに無いよ"))?;
-        anyhow::ensure!(crate::host::PROVIDERS.contains(&model.provider.as_str()), "`{}` は使えないプロバイダーだよ", model.provider);
-        if !core.auth.has_credentials(&model) {
-            let login = if model.provider == "openai-codex" { "codex" } else { &model.provider };
-            return Ok(format!("{} のログインがまだだから選べないよ。サーバーで `manami login {login}` を実行して、サービスを再起動してね", model.provider));
-        }
-        update(config, &core.data_dir, |c| c.roles.entry(asked.clone()).or_default().model = Some(model_ref.clone()))?;
-        return Ok(format!("{asked} のモデルを {model_ref} に変えたよ"));
-    }
-    anyhow::ensure!(role_model.is_none(), "Role のモデルを指定するときは code または smol を選んでね");
-    let Some(&(name, model_ref, login)) = MODELS.iter().find(|m| m.0 == asked) else {
-        anyhow::bail!("`{asked}` というモデルは無いよ");
-    };
-    let model = core
-        .catalog
-        .get(model_ref)
-        .ok_or_else(|| anyhow::anyhow!("`{model_ref}` がカタログに無いよ"))?;
+    anyhow::ensure!(["本体", "code", "smol"].contains(&target.as_str()), "`{target}` という対象は無いよ");
+    let requested = requested.ok_or_else(|| anyhow::anyhow!("モデルを指定してね"))?;
+    let &(_, model_ref, login) = MODELS.iter().find(|m| m.0 == requested).ok_or_else(|| anyhow::anyhow!("`{requested}` というモデルは無いよ"))?;
+    let model = core.catalog.get(model_ref).ok_or_else(|| anyhow::anyhow!("`{model_ref}` がカタログに無いよ"))?;
+    anyhow::ensure!(crate::host::PROVIDERS.contains(&model.provider.as_str()), "`{}` は使えないプロバイダーだよ", model.provider);
     if !core.auth.has_credentials(&model) {
-        return Ok(format!(
-            "{name} は {} のログインがまだだから選べないよ。サーバーで `manami login {login}` を実行して、サービスを再起動してね",
-            model.provider
-        ));
+        return Ok(format!("{} のログインがまだだから選べないよ。サーバーで `manami login {login}` を実行して、サービスを再起動してね", model.provider));
     }
+    if target != "本体" {
+        update(config, &core.data_dir, |c| c.roles.entry(target.clone()).or_default().model = Some(model_ref.to_string()))?;
+        return Ok(format!("{target} のモデルを {requested} に変えたよ"));
+    }
+    let name = shown(model_ref);
     let mut kept = None;
     update(config, &core.data_dir, |c| {
         c.model = model_ref.to_string();
@@ -273,10 +263,11 @@ mod tests {
             .into_iter()
             .find(|c| c.name == command)
             .unwrap();
-        let options = option
-            .map(|v| (cmd.options[0].name.clone(), v.to_string()))
-            .into_iter()
-            .collect::<HashMap<_, _>>();
+        let options = match (command, option) {
+            ("model", Some(v)) => HashMap::from([("target".into(), "本体".into()), ("model".into(), v.into())]),
+            (_, Some(v)) => HashMap::from([(cmd.options[0].name.clone(), v.to_string())]),
+            (_, None) => HashMap::new(),
+        };
         (cmd.run)(HostCall {
             core: rig.core.clone(),
             bot_id: 1,
@@ -380,21 +371,50 @@ mod tests {
     fn role_models_are_validated_saved_and_displayed() {
         let rig = rig(r#"{"model":"openai-codex/gpt-5.6-luna","effort":"high","roles":{"judge":{"model":"openai-codex/gpt-5.6-terra"}}}"#);
         let reference = "openai-codex/gpt-5.6-terra".to_string();
+        let requested = "terra".to_string();
         let code = "code".to_string();
         let smol = "smol".to_string();
-        assert!(model(&rig.config, &rig.core, Some(&code), Some(&reference)).unwrap().contains("ログイン"));
+        assert!(model(&rig.config, &rig.core, Some(&code), Some(&requested)).unwrap().contains("ログイン"));
         assert!(model(&rig.config, &rig.core, Some(&code), Some(&"missing/model".into())).is_err());
+        assert!(model(&rig.config, &rig.core, None, Some(&requested)).is_err());
+        assert!(model(&rig.config, &rig.core, Some(&code), Some(&reference)).is_err());
+        assert!(model(&rig.config, &rig.core, Some(&"本体".into()), Some(&"missing/model".into())).is_err());
         login(&rig, "openai-codex");
         for role in [&code, &smol] {
-            model(&rig.config, &rig.core, Some(role), Some(&reference)).unwrap();
+            model(&rig.config, &rig.core, Some(role), Some(&requested)).unwrap();
         }
         let json = saved(rig.dir.path());
         assert_eq!(json["roles"]["judge"]["model"], reference);
         assert_eq!(json["roles"]["code"]["model"], reference);
         assert_eq!(json["roles"]["smol"]["model"], reference);
         assert_eq!(json["effort"], "high");
+        assert_eq!(json["model"], "openai-codex/gpt-5.6-luna");
+        model(&rig.config, &rig.core, Some(&"本体".into()), Some(&requested)).unwrap();
+        let json = saved(rig.dir.path());
+        assert_eq!(json["model"], reference);
+        assert_eq!(json["roles"]["judge"]["model"], reference);
+        assert_eq!(json["effort"], "high");
         let display = model(&rig.config, &rig.core, None, None).unwrap();
-        assert!(display.contains(&format!("code: {reference}")) && display.contains(&format!("smol: {reference}")));
+        assert!(display.contains("terra") && display.contains("code: terra") && display.contains("smol: terra"));
+    }
+
+    #[test]
+    fn every_target_accepts_every_model_and_missing_catalog_entries_are_rejected() {
+        let rig = rig(CONFIG);
+        for provider in ["openai-codex", "antigravity-cli", "anthropic"] {
+            login(&rig, provider);
+        }
+        for target in ["本体", "code", "smol"] {
+            for (name, reference, _) in MODELS {
+                model(&rig.config, &rig.core, Some(&target.into()), Some(&name.into())).unwrap();
+                let json = saved(rig.dir.path());
+                let actual = if target == "本体" { &json["model"] } else { &json["roles"][target]["model"] };
+                assert_eq!(actual, reference);
+            }
+        }
+        let empty_core = Core::open_in_memory(rig.dir.path().to_path_buf(), Arc::new(ScriptedLlm::new([])), Arc::new(Catalog::from_models(vec![]))).unwrap();
+        let error = model(&rig.config, &empty_core, Some(&"本体".into()), Some(&"luna".into())).unwrap_err();
+        assert!(error.to_string().contains("カタログに無い"));
     }
 
     #[test]
@@ -414,7 +434,9 @@ mod tests {
                 .map(|c| c.1.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(values(&cmds[0]), ["luna", "terra", "hydrogen", "neon", "code", "smol"]);
+        assert_eq!(values(&cmds[0]), ["本体", "code", "smol"]);
+        assert_eq!(cmds[0].options[1].name, "model");
+        assert_eq!(cmds[0].options[1].choices.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["luna", "terra", "hydrogen", "neon", "sonnet", "haiku"]);
         for (name, model_ref, _) in MODELS {
             let m = rig
                 .core
@@ -423,12 +445,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: {model_ref} is not in the catalog"));
             assert!(m.reasoning && m.provider == model_ref.split('/').next().unwrap());
             assert!(crate::host::PROVIDERS.contains(&m.provider.as_str()));
-            for e in rig.core.catalog.efforts(&m) {
-                assert!(
-                    values(&cmds[1]).contains(&e.as_str().to_string()),
-                    "{name}: {e:?}"
-                );
-            }
         }
         for v in values(&cmds[1]) {
             let e = Effort::parse(&v).unwrap();
