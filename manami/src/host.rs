@@ -96,6 +96,7 @@ pub fn register(core: &Arc<Core>, config: Config) {
     {
         tracing::warn!("writing {}: {e}", soul.display());
     }
+    core.add_image_root(core.data_dir.join("work"));
     if let Some(discord) = &config.discord {
         let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
         if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
@@ -217,6 +218,19 @@ mod tests {
     fn the_example_config_reads() {
         let c = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
         assert!(c.discord.is_some());
+        assert_eq!(c.roles.get("image").and_then(|r| r.model.as_deref()), Some("openai-codex/gpt-image-2"));
+    }
+
+    #[test]
+    fn workspace_images_are_allowed_in_discord_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        register(&core, config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).unwrap());
+        assert_eq!(core.image_roots(), vec![dir.path().join("work")]);
     }
 
     #[test]
@@ -236,9 +250,11 @@ mod tests {
             catalog,
         )
         .unwrap();
-        let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
+        let settings = config(include_str!("../../infra/udasaba/config.example.json")).unwrap();
         let host = Host { config: Arc::new(RwLock::new(settings)) };
-        assert!(host.turn(&core, 1).unwrap().without.is_empty());
+        let turn = host.turn(&core, 1).unwrap();
+        assert!(turn.without.is_empty());
+        assert_eq!(turn.roles.get("image").and_then(|r| r.model.as_deref()), Some("openai-codex/gpt-image-2"));
     }
 
     #[test]
@@ -258,7 +274,7 @@ mod tests {
         let allowed = ioti_core::tools::lists::allowed(&core, &ioti_core::tools::Turn {
             thread_id: id, channel: Some(&channel), speakers: &[],
         }).unwrap();
-        for name in ["read", "write", "edit", "grep", "glob", "bash", "task_create"] {
+        for name in ["read", "write", "edit", "grep", "glob", "bash", "image_generate", "task_create"] {
             assert!(allowed.permits(name));
         }
         thread::set_tools(&core, id, Some(&["web_search".into()])).unwrap();

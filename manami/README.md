@@ -22,6 +22,14 @@ cargo test
 データディレクトリは `$MANAMI_DATA_DIR`、なければ `$XDG_DATA_HOME/udamanami`、なければ `~/.local/share/udamanami`。
 `harness.db`、`auth.json`（0600）、`config.json`、`SOUL.md` が入る。
 
+## 画像をDiscordに添付する
+
+`image_generate` は画像をターンのツール出力へ保存し、返信時に Discord の添付として自動投稿する。主の会話では、ワークスペース内で作成または編集した PNG、JPEG、GIF、WebP も、最終回答に `![説明](相対パス)` と書くと添付される。相対パスはワークスペースのルートを基準とする。チャンネル会話では情報漏えいを防ぐため、ワークスペース内の画像は添付されず、`image_generate` で生成した画像だけが添付される。
+
+- 添付対象はワークスペースまたは当該ターンのツール出力配下の画像だけ。外部 URL とワークスペース外のパスは投稿しない。
+- Discord 側では1メッセージ当たり最大10件、各ファイルは最大8 MiBに収める。大きな画像は送信前に縮小または再エンコードする。
+- `image_generate` には `roles.image.model` に画像生成対応モデルを設定する。設定例は `openai-codex/gpt-image-2` を指定している。会話にツールの一覧がある場合は Discord の `/tool` で `image_generate` を追加できる。
+
 ## タスク
 
 `task_create`、`task_list`、`task_get`、`task_cancel` は常にレジストリに登録される。

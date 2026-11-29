@@ -30,6 +30,10 @@ manami
 
 ログインの手順は [`manami/README.md`](manami/README.md) を参照してください。
 
+## 画像の投稿
+
+まなみは `image_generate` で生成した画像を Discord の返信に添付できる。ワークスペース上の画像は、主の会話の返信では `![説明](相対パス)` と示すことで添付対象になるが、チャンネル会話では添付されない。設定と制限は [`manami/README.md`](manami/README.md#画像をdiscordに添付する) を参照。
+
 ## デプロイ
 
 udasaba（自宅の Debian サーバー）の systemd ユーザーサービスとして動かします。
