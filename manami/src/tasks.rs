@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::{FutureExt, future::BoxFuture};
@@ -62,6 +63,7 @@ pub fn recover(core: &Core) -> anyhow::Result<()> {
 }
 
 pub fn register(core: &Arc<Core>) -> anyhow::Result<()> {
+    migrate_task_dirs(&core.data_dir);
     crate::cargo::register(core);
     crate::gh::register(core);
     core.db.with(|c| {
@@ -160,6 +162,7 @@ impl TaskTool {
                     })
                     .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))?;
                 let setup = self.core.turn_setup(self.owner)?;
+                let workspace = setup.cwd.clone();
                 let role = match args.get("role") {
                     None => "code",
                     Some(Value::String(role)) if role == "code" || role == "smol" => role.as_str(),
@@ -198,7 +201,7 @@ impl TaskTool {
                 let core = self.core.clone();
                 let running = self.running.clone();
                 self.core.spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, model, effort, cancel, msg))
+                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, workspace, model, effort, cancel, msg))
                         .catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("agent panicked")));
                     let (status, text) = match result {
                         Ok(text) => ("done", text),
@@ -251,16 +254,61 @@ impl TaskTool {
     }
 }
 
+/// Where task `id` works: `tasks/<id>` inside the requesting agent's workspace (`TurnSetup::cwd`, `<data>/work`).
+/// It must stay inside that workspace: the file tools of the requester cannot leave it, so a task directory
+/// beside the workspace (`<data>/tasks/<id>`, where tasks used to run) is invisible to the requester.
+fn task_dir(workspace: &Path, id: i64) -> PathBuf {
+    workspace.join("tasks").join(id.to_string())
+}
+
+/// Moves the task directories of the old layout (`<data>/tasks/<id>`) into the workspace (`<data>/work/tasks/<id>`),
+/// so that the files of earlier tasks become visible to the requester. A directory that already exists at the
+/// destination is left alone.
+fn migrate_task_dirs(data_dir: &Path) {
+    let old = data_dir.join("tasks");
+    let Ok(entries) = std::fs::read_dir(&old) else { return };
+    let new = data_dir.join("work").join("tasks");
+    for entry in entries.flatten() {
+        let Some(id) = entry.file_name().to_str().and_then(|n| n.parse::<i64>().ok()) else { continue };
+        let to = new.join(id.to_string());
+        if to.exists() {
+            continue;
+        }
+        let moved = std::fs::create_dir_all(&new).and_then(|()| std::fs::rename(entry.path(), &to));
+        match moved {
+            Ok(()) => tracing::info!("moved task directory {} to {}", entry.path().display(), to.display()),
+            Err(e) => tracing::warn!("moving task directory {}: {e}", entry.path().display()),
+        }
+    }
+    // Only succeeds when empty.
+    let _ = std::fs::remove_dir(&old);
+}
+
+fn system_prompt(id: i64, cwd: &Path, data_dir: &Path) -> String {
+    format!(
+        "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input.\n\n\
+         Your working directory is {cwd}. Relative paths resolve against it, and the file tools cannot leave it, except for {skills}. \
+         The agent that asked for this task sees your working directory as `tasks/{id}/` in its own workspace. \
+         A file you write anywhere else under the data directory, or in a directory you did not create there, is invisible to it.\n\
+         A skill is a directory with a `SKILL.md`. One written under your working directory (for example `skills/<name>/`) is not loaded by anyone. \
+         To make a skill available to every agent, write it at the absolute path {skills}/<name>/SKILL.md.\n\
+         End your report with the path of every file you created or changed, as `tasks/{id}/...` for files in your working directory and as an absolute path for the others.",
+        cwd = cwd.display(),
+        skills = data_dir.join("skills").display(),
+    )
+}
+
 async fn run(
     core: &Arc<Core>,
     id: i64,
     thread_id: i64,
+    workspace: PathBuf,
     model: ioti_router::Model,
     effort: Option<ioti_router::Effort>,
     cancel: CancellationToken,
     msg: Message,
 ) -> anyhow::Result<String> {
-    let cwd = core.data_dir.join("tasks").join(id.to_string());
+    let cwd = task_dir(&workspace, id);
     std::fs::create_dir_all(&cwd)?;
     let turn = ioti_core::tools::Turn {
         thread_id,
@@ -275,7 +323,7 @@ async fn run(
                 .ok_or_else(|| anyhow::anyhow!("missing tool {name}"))
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut ctx = Context { system: vec![SystemBlock { text: "You are a background agent. Carry out the request and report the result. Decide which repository to use from the request. Do not ask for user input.".into(), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
+    let mut ctx = Context { system: vec![SystemBlock { text: system_prompt(id, &cwd, &core.data_dir), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
     let params = LoopParams {
         llm: core.llm.clone(),
         model,
@@ -593,10 +641,7 @@ mod tests {
         assert_ne!(task["thread_id"], owner);
         assert_eq!(
             std::fs::read_to_string(
-                dir.path()
-                    .join("tasks")
-                    .join(id.to_string())
-                    .join("output.txt")
+                task_dir(&dir.path().join("work"), id).join("output.txt")
             )
             .unwrap(),
             "worked"
@@ -701,5 +746,41 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0.channel, "1/original");
         assert!(sent[0].1.contains("failed"));
+    }
+
+    #[test]
+    fn task_directories_live_inside_the_requesters_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("work");
+        let cwd = task_dir(&workspace, 10);
+        assert!(cwd.starts_with(&workspace));
+        let prompt = system_prompt(10, &cwd, dir.path());
+        assert!(prompt.starts_with("You are a background agent."));
+        assert!(prompt.contains("tasks/10/"));
+        assert!(prompt.contains(&dir.path().join("skills").display().to_string()));
+    }
+
+    #[test]
+    fn old_task_directories_move_into_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("tasks");
+        std::fs::create_dir_all(old.join("10/skills/aa-generation")).unwrap();
+        std::fs::write(old.join("10/skills/aa-generation/SKILL.md"), "skill").unwrap();
+        std::fs::create_dir_all(old.join("11")).unwrap();
+        std::fs::write(old.join("11/old.txt"), "old").unwrap();
+        let kept = dir.path().join("work/tasks/11");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("new.txt"), "new").unwrap();
+        std::fs::create_dir_all(old.join("notes")).unwrap();
+
+        migrate_task_dirs(dir.path());
+
+        let moved = dir.path().join("work/tasks/10/skills/aa-generation/SKILL.md");
+        assert_eq!(std::fs::read_to_string(moved).unwrap(), "skill");
+        assert!(!old.join("10").exists());
+        // An existing destination is not overwritten, and what is not a task directory stays.
+        assert_eq!(std::fs::read_to_string(kept.join("new.txt")).unwrap(), "new");
+        assert!(old.join("11/old.txt").exists());
+        assert!(old.join("notes").exists());
     }
 }
