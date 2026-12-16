@@ -100,6 +100,9 @@ pub fn register(core: &Arc<Core>, config: Config) {
     if let Err(e) = register_comfyui(core) {
         tracing::warn!("ComfyUI setup: {e:#}");
     }
+    if let Err(e) = register_voisona(core) {
+        tracing::warn!("OpenVoiSona setup: {e:#}");
+    }
     if let Some(discord) = &config.discord {
         let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
         if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
@@ -116,14 +119,24 @@ pub fn register(core: &Arc<Core>, config: Config) {
 }
 
 fn register_comfyui(core: &Core) -> anyhow::Result<()> {
-    let server = core.data_dir.join("comfyui_mcp.py");
-    let skill = core.data_dir.join("skills/comfyui-image-generation/SKILL.md");
+    register_stdio_mcp(core, "comfyui", include_str!("../comfyui_mcp.py"), "comfyui-image-generation", include_str!("../comfyui-image-generation/SKILL.md"))
+}
+
+fn register_voisona(core: &Core) -> anyhow::Result<()> {
+    register_stdio_mcp(core, "voisona", include_str!("../voisona_mcp.py"), "voisona-speech", include_str!("../voisona-speech/SKILL.md"))
+}
+
+/// Writes `<name>_mcp.py` and its skill into the data directory and registers the script for bot 0 as the MCP server
+/// `name`, run with the work directory as its argument, replacing an earlier entry of that name.
+fn register_stdio_mcp(core: &Core, name: &str, script: &str, skill_name: &str, skill_text: &str) -> anyhow::Result<()> {
+    let server = core.data_dir.join(format!("{name}_mcp.py"));
+    let skill = core.data_dir.join("skills").join(skill_name).join("SKILL.md");
     std::fs::create_dir_all(skill.parent().unwrap())?;
-    std::fs::write(&server, include_str!("../comfyui_mcp.py"))?;
-    std::fs::write(&skill, include_str!("../comfyui-image-generation/SKILL.md"))?;
+    std::fs::write(&server, script)?;
+    std::fs::write(&skill, skill_text)?;
     let mut config: ioti_core::mcp_config::Config = core.db.setting(ioti_core::mcp_config::KEY)?.unwrap_or_default();
     let entry = ioti_core::mcp_config::ServerConfig {
-        name: "comfyui".into(),
+        name: name.into(),
         bot_ids: vec![0],
         connection: ioti_core::mcp_config::Connection::Stdio {
             command: "python3".into(),
@@ -268,6 +281,33 @@ mod tests {
         assert_eq!(actual["servers"][1]["bot_ids"], serde_json::json!([0]));
         assert!(dir.path().join("comfyui_mcp.py").exists());
         assert!(dir.path().join("skills/comfyui-image-generation/SKILL.md").exists());
+    }
+
+    #[test]
+    fn voisona_registration_keeps_comfyui_and_other_mcp_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        let original = serde_json::json!({"servers": [{"name": "other", "bot_ids": [9], "connection": {"transport": "http", "url": "http://localhost:1234", "token": null}}], "projects": []});
+        core.db.set_setting(ioti_core::mcp_config::KEY, &original).unwrap();
+        register_comfyui(&core).unwrap();
+        register_voisona(&core).unwrap();
+        register_voisona(&core).unwrap();
+        let actual: serde_json::Value = core.db.setting(ioti_core::mcp_config::KEY).unwrap().unwrap();
+        let servers = actual["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[0], original["servers"][0]);
+        assert_eq!(servers[1]["name"], "comfyui");
+        assert_eq!(servers[2]["name"], "voisona");
+        assert_eq!(servers[2]["bot_ids"], serde_json::json!([0]));
+        let server = dir.path().join("voisona_mcp.py");
+        let args = serde_json::json!([server.to_string_lossy(), dir.path().join("work").to_string_lossy()]);
+        assert_eq!(servers[2]["connection"]["args"], args);
+        assert_eq!(std::fs::read_to_string(&server).unwrap(), include_str!("../voisona_mcp.py"));
+        assert!(dir.path().join("skills/voisona-speech/SKILL.md").exists());
     }
 
     #[test]
