@@ -109,7 +109,7 @@ impl Tool for TaskTool {
     fn def(&self) -> ToolDef {
         let (description, parameters) = match self.name {
             "task_create" => (
-                "Delegate substantial work to a background agent. Its result will be sent to this channel.",
+                "Delegate substantial work to a background agent. Its result is sent to this channel automatically, and you get it as a system notice. On that notice, do not summarize or report the result again: only do the follow-up work it calls for, or answer with only <no-reply/>.",
                 json!({"type":"object","properties":{"request":{"type":"string","description":"Complete instructions for the agent, including any context it needs."},"role":{"type":"string","description":"Agent role. Defaults to code.","enum":["code","smol"]},"effort":{"type":"string","description":"Reasoning effort. Defaults to the current conversation's effort.","enum":ioti_router::Effort::ALL.map(|e| e.as_str())}},"required":["request"]}),
             ),
             "task_list" => (
@@ -165,8 +165,14 @@ impl TaskTool {
                     Some(Value::String(role)) if role == "code" || role == "smol" => role.as_str(),
                     _ => anyhow::bail!("invalid role; available values: code, smol"),
                 };
-                let model_name = setup.roles.get(role).and_then(|r| r.model.as_deref()).unwrap_or(&setup.model);
-                let model = self.core.catalog.get(model_name).ok_or_else(|| anyhow::anyhow!("unknown model `{model_name}` for role `{role}`"))?;
+                let model_name = setup
+                    .roles
+                    .get(role)
+                    .and_then(|r| r.model.as_deref())
+                    .unwrap_or(&setup.model);
+                let model = self.core.catalog.get(model_name).ok_or_else(|| {
+                    anyhow::anyhow!("unknown model `{model_name}` for role `{role}`")
+                })?;
                 let effort = match args.get("effort") {
                     Some(value) => Some(
                         value
@@ -196,6 +202,7 @@ impl TaskTool {
                 let cancel = CancellationToken::new();
                 self.running.lock().unwrap().insert(id, cancel.clone());
                 let core = self.core.clone();
+                let owner = self.owner;
                 let running = self.running.clone();
                 self.core.spawn(async move {
                     let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, model, effort, cancel, msg))
@@ -212,6 +219,13 @@ impl TaskTool {
                             let message = format!("タスク #{id}（{status}）\n{text}");
                             if let Err(e) = platform::send_text(&core, BOT, &target.0, &address, &message).await {
                                 tracing::error!("task {id} result delivery: {e:#}");
+                            }
+                            let notify = format!(
+                                "Background task #{id} finished ({status}). Its result below has already been sent to the chat automatically, so do not summarize, repeat or report it to the user. If it calls for follow-up work, do it quietly. If there is nothing to do, answer with only {} so nothing is sent to the chat.\n\nResult:\n{text}",
+                                ioti_core::channel::NO_REPLY
+                            );
+                            if let Err(e) = ioti_core::turns::enqueue(&core, owner, notify, None, 0) {
+                                tracing::error!("task {id} notice to thread {owner}: {e:#}");
                             }
                         }
                         Ok(_) => {}
@@ -364,11 +378,18 @@ mod tests {
         setup_with_effort(llm, None)
     }
 
-    fn setup_with_effort(llm: Arc<ScriptedLlm>, effort: Option<ioti_router::Effort>) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
+    fn setup_with_effort(
+        llm: Arc<ScriptedLlm>,
+        effort: Option<ioti_router::Effort>,
+    ) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
         setup_with_roles(llm, effort, &[("smol", "test/alternate")])
     }
 
-    fn setup_with_roles(llm: Arc<ScriptedLlm>, effort: Option<ioti_router::Effort>, roles: &[(&str, &str)]) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
+    fn setup_with_roles(
+        llm: Arc<ScriptedLlm>,
+        effort: Option<ioti_router::Effort>,
+        roles: &[(&str, &str)],
+    ) -> (tempfile::TempDir, Arc<Core>, i64, Arc<Fake>) {
         let dir = tempfile::tempdir().unwrap();
         let mut alternate = testutil::model(128_000);
         alternate.id = "alternate".into();
@@ -405,25 +426,70 @@ mod tests {
         }
     }
 
+    const NO_REPLY: &str = ioti_core::channel::NO_REPLY;
+    /// The memory update pass after the owner's turn.
+    const OPS: &str = r#"{"ops":[]}"#;
+
+    async fn eventually(done: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("timed out");
+    }
+
     #[tokio::test]
     async fn code_override_and_smol_fallback() {
-        let llm = Arc::new(ScriptedLlm::new([ScriptedLlm::text("done"), ScriptedLlm::text("done"), ScriptedLlm::text("done")]));
-        let (_dir, core, owner, fake) = setup_with_roles(llm, None, &[("code", "test/alternate")]);
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+            ScriptedLlm::text("done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+            ScriptedLlm::text("done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, owner, fake) =
+            setup_with_roles(llm.clone(), None, &[("code", "test/alternate")]);
         register(&core).unwrap();
         let create = tool(&core, owner, "task_create");
-        for (args, expected) in [(json!({"request":"x"}), "alternate"), (json!({"request":"x", "role":"code"}), "alternate"), (json!({"request":"x", "role":"smol"}), "m")] {
+        for (args, expected) in [
+            (json!({"request":"x"}), "alternate"),
+            (json!({"request":"x", "role":"code"}), "alternate"),
+            (json!({"request":"x", "role":"smol"}), "m"),
+        ] {
             let id = create.execute(args).unwrap()["id"].as_i64().unwrap();
-            for _ in 0..100 {
-                if fake.0.lock().unwrap().len() >= id as usize { break; }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            let task = tool(&core, owner, "task_get").execute(json!({"id":id})).unwrap();
+            // The task's turn, then the owner's turn on its notice and its memory update pass.
+            eventually(|| {
+                fake.0.lock().unwrap().len() >= id as usize
+                    && llm.seen.lock().unwrap().len() >= 3 * id as usize
+            })
+            .await;
+            let task = tool(&core, owner, "task_get")
+                .execute(json!({"id":id}))
+                .unwrap();
             assert_eq!(task["status"], "done");
-            let (_, messages) = thread::load_live(&core, task["thread_id"].as_i64().unwrap()).unwrap();
-            assert!(messages.iter().any(|m| matches!(m, Message::Assistant { model, .. } if model == expected)));
+            let (_, messages) =
+                thread::load_live(&core, task["thread_id"].as_i64().unwrap()).unwrap();
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Assistant { model, .. } if model == expected))
+            );
         }
-        let (_dir, core, owner, _) = setup_with_roles(Arc::new(ScriptedLlm::new([])), None, &[("code", "test/missing")]);
-        let error = tool(&core, owner, "task_create").execute(json!({"request":"x"})).unwrap_err().to_string();
+        let (_dir, core, owner, _) = setup_with_roles(
+            Arc::new(ScriptedLlm::new([])),
+            None,
+            &[("code", "test/missing")],
+        );
+        let error = tool(&core, owner, "task_create")
+            .execute(json!({"request":"x"}))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("test/missing") && error.contains("code"));
     }
 
@@ -431,16 +497,26 @@ mod tests {
     async fn model_and_effort_selection() {
         let llm = Arc::new(ScriptedLlm::new([
             ScriptedLlm::text("done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
             ScriptedLlm::text("done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
         ]));
-        let (_dir, core, owner, fake) = setup_with_effort(llm.clone(), Some(ioti_router::Effort::Low));
+        let (_dir, core, owner, fake) =
+            setup_with_effort(llm.clone(), Some(ioti_router::Effort::Low));
         register(&core).unwrap();
         let create = tool(&core, owner, "task_create");
         let def = create.def();
         assert!(def.parameters["properties"].get("model").is_none());
-        assert_eq!(def.parameters["properties"]["role"]["enum"], json!(["code", "smol"]));
+        assert_eq!(
+            def.parameters["properties"]["role"]["enum"],
+            json!(["code", "smol"])
+        );
         assert!(def.parameters["properties"].get("effort").is_some());
-        assert!(def.description.len() + serde_json::to_string(&def.parameters).unwrap().len() < 3000);
+        assert!(
+            def.description.len() + serde_json::to_string(&def.parameters).unwrap().len() < 3000
+        );
         for (args, expected_model, expected_effort) in [
             (json!({"request":"default"}), "m", ioti_router::Effort::Low),
             (
@@ -450,12 +526,11 @@ mod tests {
             ),
         ] {
             let id = create.execute(args).unwrap()["id"].as_i64().unwrap();
-            for _ in 0..100 {
-                if fake.0.lock().unwrap().len() >= id as usize {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            eventually(|| {
+                fake.0.lock().unwrap().len() >= id as usize
+                    && llm.seen.lock().unwrap().len() >= 3 * id as usize
+            })
+            .await;
             let task = tool(&core, owner, "task_get")
                 .execute(json!({"id":id}))
                 .unwrap();
@@ -467,10 +542,12 @@ mod tests {
                     |m| matches!(m, Message::Assistant { model, .. } if model == expected_model)
                 )
             );
-            assert_eq!(
-                llm.seen_opts.lock().unwrap().last().unwrap().reasoning,
-                Some(expected_effort)
-            );
+            let session = format!("thread-{}", task["thread_id"]);
+            let opts = llm.seen_opts.lock().unwrap();
+            let task_opts = opts
+                .iter()
+                .find(|o| o.session_id.as_deref() == Some(session.as_str()));
+            assert_eq!(task_opts.unwrap().reasoning, Some(expected_effort));
         }
         for args in [
             json!({"request":"x", "role":"missing"}),
@@ -551,6 +628,8 @@ mod tests {
                 json!({"path":"output.txt", "content":"worked"}),
             ),
             ScriptedLlm::text("completed"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
         ]));
         let (dir, core, owner, fake) = setup(llm.clone());
         register(&core).unwrap();
@@ -580,12 +659,8 @@ mod tests {
         let id = serde_json::from_str::<Value>(text).unwrap()["id"]
             .as_i64()
             .unwrap();
-        for _ in 0..100 {
-            if !fake.0.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        eventually(|| !fake.0.lock().unwrap().is_empty() && llm.seen.lock().unwrap().len() >= 4)
+            .await;
         let getter = tool(&core, owner, "task_get");
         let task = getter.execute(json!({"id":id})).unwrap();
         assert_eq!(task["status"], "done");
@@ -663,7 +738,12 @@ mod tests {
 
     #[tokio::test]
     async fn failure_is_sent_to_captured_main_channel() {
-        let (_dir, core, owner, fake) = setup(Arc::new(ScriptedLlm::new([ScriptedLlm::text("")])));
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text(""),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, owner, fake) = setup(llm.clone());
         register(&core).unwrap();
         platform::set_main_reply_to(
             &core,
@@ -686,12 +766,8 @@ mod tests {
                 channel: "1/other".into(),
             }),
         );
-        for _ in 0..100 {
-            if !fake.0.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        eventually(|| !fake.0.lock().unwrap().is_empty() && llm.seen.lock().unwrap().len() >= 3)
+            .await;
         let task = tool(&core, owner, "task_get")
             .execute(json!({"id":id}))
             .unwrap();
@@ -701,5 +777,80 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0.channel, "1/original");
         assert!(sent[0].1.contains("failed"));
+    }
+
+    /// The owner's conversation gets each finished task as a notice. A bare <no-reply/> sends nothing after the
+    /// result; follow-up work (here: task_get) runs and still adds no text (its tool call is shown, as for any turn).
+    #[tokio::test]
+    async fn owner_is_notified_and_its_no_reply_sends_nothing() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("first done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+            ScriptedLlm::text("second done"),
+            ScriptedLlm::tool_call("call1", "task_get", json!({"id":2})),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, _, fake) = setup(llm.clone());
+        register(&core).unwrap();
+        let channel = thread::Channel {
+            platform: "fake".into(),
+            address: "1/123".into(),
+            label: "test".into(),
+        };
+        let owner = thread::ensure_channel(&core, &channel, &["task_get".into()]).unwrap();
+        let create = tool(&core, owner, "task_create");
+        let settle = async |seen: usize| {
+            eventually(|| llm.seen.lock().unwrap().len() >= seen).await;
+            eventually(|| ioti_core::turns::status(&core, owner).unwrap() == "idle").await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let first = create.execute(json!({"request":"work"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        settle(3).await;
+        {
+            let sent = fake.0.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0.channel, "1/123");
+            assert!(sent[0].1.contains("first done"));
+        }
+        let second = create.execute(json!({"request":"more"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        settle(7).await;
+        {
+            let sent = fake.0.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            assert!(sent[1].1.contains("second done"));
+            assert_eq!(sent[2].1, "");
+        }
+        let (_, messages) = thread::load_live(&core, owner).unwrap();
+        let texts: Vec<_> = messages
+            .iter()
+            .flat_map(|m| match m {
+                Message::User { content, .. } => content
+                    .iter()
+                    .filter_map(|c| match c {
+                        Content::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for (id, result) in [(first, "first done"), (second, "second done")] {
+            let notice = texts
+                .iter()
+                .find(|t| t.contains(&format!("Background task #{id} finished (done)")))
+                .unwrap();
+            assert!(
+                notice.contains(result)
+                    && notice.contains("do not summarize")
+                    && notice.contains(NO_REPLY)
+            );
+        }
+        assert!(messages.iter().any(|m| matches!(m, Message::ToolResult { tool_name, is_error: false, .. } if tool_name == "task_get")));
     }
 }
