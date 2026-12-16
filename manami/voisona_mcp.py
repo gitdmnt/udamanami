@@ -44,20 +44,20 @@ N = {'type': 'number'}
 S = {'type': 'string'}
 READING = {'type': 'object', 'properties': {'start': {'type': 'integer'}, 'end': {'type': 'integer'}, 'pronunciation': S, 'accent': {'type': 'integer'}}, 'required': ['start', 'end', 'pronunciation']}
 TOOLS = [
-    ('list_voices', 'List the OpenVoiSona voices: id, name, styles and default_style_weights.', {'type': 'object', 'properties': {}, 'required': []}, list_voices),
-    ('synthesize', 'Synthesize text with a voice and save the WAV in work; returns its path relative to work.', {
+    ('list_voices', 'List the OpenVoiSona voices: id, name, styles (the order style_weights uses) and default_style_weights.', {'type': 'object', 'properties': {}, 'required': []}, list_voices),
+    ('synthesize', 'Synthesize text with a voice and save the WAV in work; returns its path relative to work. Defaults (Normal style only, speed 1, intonation 1) sound flat: on every call set style_weights, intonation and speed, and pitch when it helps, to match the emotion and situation of the line. Pick the voice that suits the scene and switch voice_id freely between calls.', {
         'type': 'object',
         'properties': {
-            'voice_id': S,
+            'voice_id': {**S, 'description': 'Voice id from list_voices; choose per line or scene, and switch voices freely (e.g. per speaker)'},
             'text': S,
-            'speed': {**N, 'description': 'Speaking-rate multiplier, 0.2 to 5.0; 1.0 = normal'},
-            'pitch': {**N, 'description': 'Pitch shift in cents, -600 to 600'},
-            'intonation': {**N, 'description': 'Intonation scale, 0 to 2; 0 = monotone, 1 = normal'},
-            'volume': {**N, 'description': 'Volume in dB, -8 to 8'},
-            'alpha_shift': {**N, 'description': 'Formant shift, -1 to 1'},
-            'husky': {**N, 'description': 'Huskiness, -20 to 20'},
-            'style_weights': {'type': 'array', 'items': N, 'description': 'One weight >= 0 per style, in the order list_voices gives; normalized to sum 1'},
-            'readings': {'type': 'array', 'items': READING, 'description': 'Readings for spans of text: start and end are code point offsets (end excluded), pronunciation in katakana, optional accent nucleus mora (0 = flat)'},
+            'speed': {**N, 'description': 'Speaking-rate multiplier, 0.2 to 5.0; 1.0 = normal. Match the tempo of the line: about 1.1 to 1.25 for excited, hurried or angry, 0.85 to 0.95 for sad, soothing or thoughtful'},
+            'pitch': {**N, 'description': 'Pitch shift in cents, -600 to 600. Raise (about +30 to +80) for bright lines, lower (about -30 to -80) for calm, serious or gloomy ones; +30 to +100 with a negative alpha_shift makes a younger voice'},
+            'intonation': {**N, 'description': 'Intonation scale, 0 to 2; 0 = monotone, 1 = normal. Raise to about 1.15 to 1.4 for emotional lines; 1 or below sounds flat'},
+            'volume': {**N, 'description': 'Volume in dB, -8 to 8. Lower for whispers, raise for shouts'},
+            'alpha_shift': {**N, 'description': 'Formant shift, -1 to 1; negative sounds younger, positive more mature. About -0.1 to -0.25 for a childlike voice'},
+            'husky': {**N, 'description': 'Huskiness, -20 to 20. Add a little for whispers, tiredness or near tears'},
+            'style_weights': {'type': 'array', 'items': N, 'description': 'One weight >= 0 per style, in the order list_voices gives; normalized to sum 1. Set it on every call to the emotion of the line, mixing Normal with an emotion style (e.g. [0.3, 0.7, 0, 0, 0] for happy)'},
+            'readings': {'type': 'array', 'items': READING, 'description': 'Readings for spans of text: start and end are code point offsets (end excluded), pronunciation in katakana, optional accent nucleus mora (0 = flat). Use it to fix misread words and unnatural accents'},
         },
         'required': ['voice_id', 'text'],
     }, synthesize),
