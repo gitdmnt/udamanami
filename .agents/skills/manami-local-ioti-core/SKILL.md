@@ -35,3 +35,9 @@ Use when `manami/Cargo.toml` pins an ioti-core `rev` that is only in the local c
   rewrites most files. Format only the files you changed: `rustfmt --edition 2024 <file>`. A crate-wide
   `cargo fmt -- --check` fails on main already; report that instead of reformatting other files.
 - Constructing `ioti_discord::HostCall` outside the crate needs `HostCall::new(...)` (it has a private field).
+- manami tests with `ScriptedLlm`: every turn a test starts (e.g. `ioti_core::turns::enqueue` to a thread) takes one
+  scripted reply per model call plus one `{"ops":[]}` for the memory update pass after the turn. A missing reply panics
+  inside the turn and poisons the script's mutex, which fails later tests at random. Script those replies and wait on
+  `llm.seen.lock().unwrap().len()` before the next step. A channel thread gets no tools unless
+  `thread::ensure_channel`'s list names them, and a turn with tool calls sends one empty-text message (the tool-call
+  display) even when it ends with `<no-reply/>`.
