@@ -153,6 +153,7 @@ fn run(dir: PathBuf) -> anyhow::Result<()> {
         check_credentials(&auth, &config).await;
         log_discord(&core, &config);
         ioti_core::turns::start(core.clone());
+        ioti_core::routines::start(core.clone());
         ioti_discord::start(core.clone());
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?
             .recv()
