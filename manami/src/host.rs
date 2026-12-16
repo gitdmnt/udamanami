@@ -103,6 +103,9 @@ pub fn register(core: &Arc<Core>, config: Config) {
     if let Err(e) = register_voisona(core) {
         tracing::warn!("OpenVoiSona setup: {e:#}");
     }
+    if let Err(e) = write_new(&skill_path(core, "self-extension"), include_str!("../self-extension/SKILL.md")) {
+        tracing::warn!("self-extension skill: {e:#}");
+    }
     if let Some(discord) = &config.discord {
         let map = std::collections::HashMap::from([(BOT.to_string(), discord)]);
         if let Err(e) = core.db.set_setting(ioti_discord::CONFIG_KEY, &map) {
@@ -126,14 +129,27 @@ fn register_voisona(core: &Core) -> anyhow::Result<()> {
     register_stdio_mcp(core, "voisona", include_str!("../voisona_mcp.py"), "voisona-speech", include_str!("../voisona-speech/SKILL.md"))
 }
 
-/// Writes `<name>_mcp.py` and its skill into the data directory and registers the script for bot 0 as the MCP server
-/// `name`, run with the work directory as its argument, replacing an earlier entry of that name.
+fn skill_path(core: &Core, name: &str) -> PathBuf {
+    core.data_dir.join("skills").join(name).join("SKILL.md")
+}
+
+/// Writes `text` to `path`, creating its directory, unless the file exists (Manami may have edited it).
+fn write_new(path: &Path, text: &str) -> anyhow::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// Writes `mcp/<name>_mcp.py` and its skill into the data directory when they are missing and registers the script
+/// for bot 0 as the MCP server `name`, run with the work directory as its argument, replacing an earlier entry of
+/// that name.
 fn register_stdio_mcp(core: &Core, name: &str, script: &str, skill_name: &str, skill_text: &str) -> anyhow::Result<()> {
-    let server = core.data_dir.join(format!("{name}_mcp.py"));
-    let skill = core.data_dir.join("skills").join(skill_name).join("SKILL.md");
-    std::fs::create_dir_all(skill.parent().unwrap())?;
-    std::fs::write(&server, script)?;
-    std::fs::write(&skill, skill_text)?;
+    let server = core.data_dir.join("mcp").join(format!("{name}_mcp.py"));
+    write_new(&server, script)?;
+    write_new(&skill_path(core, skill_name), skill_text)?;
     let mut config: ioti_core::mcp_config::Config = core.db.setting(ioti_core::mcp_config::KEY)?.unwrap_or_default();
     let entry = ioti_core::mcp_config::ServerConfig {
         name: name.into(),
@@ -279,7 +295,7 @@ mod tests {
         assert_eq!(actual["projects"], original["projects"]);
         assert_eq!(actual["servers"].as_array().unwrap().len(), 2);
         assert_eq!(actual["servers"][1]["bot_ids"], serde_json::json!([0]));
-        assert!(dir.path().join("comfyui_mcp.py").exists());
+        assert!(dir.path().join("mcp/comfyui_mcp.py").exists());
         assert!(dir.path().join("skills/comfyui-image-generation/SKILL.md").exists());
     }
 
@@ -303,11 +319,52 @@ mod tests {
         assert_eq!(servers[1]["name"], "comfyui");
         assert_eq!(servers[2]["name"], "voisona");
         assert_eq!(servers[2]["bot_ids"], serde_json::json!([0]));
-        let server = dir.path().join("voisona_mcp.py");
+        let server = dir.path().join("mcp/voisona_mcp.py");
         let args = serde_json::json!([server.to_string_lossy(), dir.path().join("work").to_string_lossy()]);
         assert_eq!(servers[2]["connection"]["args"], args);
         assert_eq!(std::fs::read_to_string(&server).unwrap(), include_str!("../voisona_mcp.py"));
         assert!(dir.path().join("skills/voisona-speech/SKILL.md").exists());
+    }
+
+    #[test]
+    fn mcp_scripts_and_skills_edited_in_the_data_dir_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        register_voisona(&core).unwrap();
+        let server = dir.path().join("mcp/voisona_mcp.py");
+        let skill = dir.path().join("skills/voisona-speech/SKILL.md");
+        std::fs::write(&server, "# edited").unwrap();
+        std::fs::write(&skill, "edited").unwrap();
+        register_voisona(&core).unwrap();
+        assert_eq!(std::fs::read_to_string(&server).unwrap(), "# edited");
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited");
+        let actual: serde_json::Value = core.db.setting(ioti_core::mcp_config::KEY).unwrap().unwrap();
+        assert_eq!(actual["servers"][0]["connection"]["args"][0], server.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn the_self_extension_skill_is_written_only_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        register(&core, config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).unwrap());
+        let skill = dir.path().join("skills/self-extension/SKILL.md");
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), include_str!("../self-extension/SKILL.md"));
+        std::fs::write(&skill, "edited").unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        register(&core, config(r#"{"model": "anthropic/claude-haiku-4-5"}"#).unwrap());
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited");
     }
 
     #[test]
