@@ -268,16 +268,16 @@ mod tests {
             (_, Some(v)) => HashMap::from([(cmd.options[0].name.clone(), v.to_string())]),
             (_, None) => HashMap::new(),
         };
-        (cmd.run)(HostCall {
-            core: rig.core.clone(),
-            bot_id: 1,
-            thread_id: 1,
-            user_id: "u".into(),
-            channel_id: "c".into(),
-            guild_id: None,
+        (cmd.run)(HostCall::new(
+            rig.core.clone(),
+            1,
+            1,
+            "u".into(),
+            "c".into(),
+            None,
             options,
-            rest: ioti_discord::rest(&rig.core, 1),
-        })
+            ioti_discord::rest(&rig.core, 1),
+        ))
         .await
         .unwrap()
     }
