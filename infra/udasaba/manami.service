@@ -4,6 +4,8 @@ Description=うだまなみ (Discord bot on ioti-core)
 [Service]
 ExecStart=%h/.local/bin/manami run
 Environment=RUST_LOG=info
+# ioti-core routines evaluate cron expressions in chrono::Local; pin JST regardless of the host timezone.
+Environment=TZ=Asia/Tokyo
 Restart=always
 RestartSec=10
 # Turns write only in the data directory (~/.local/share/udamanami) and their working directory under it.
