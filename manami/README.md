@@ -73,7 +73,7 @@ GitHub で Fine-grained personal access token を作り、対象リポジトリ�
 
 | コマンド | 選べるもの |
 | --- | --- |
-| `/model` | `luna`（`openai-codex/gpt-5.6-luna`）、`terra`（`openai-codex/gpt-5.6-terra`）、`hydrogen`（`antigravity-cli/gemini-4-hydrogen`）、`neon`（`antigravity-cli/gemini-4-neon`） |
+| `/model` | `luna`（`openai-codex/gpt-5.6-luna`）、`terra`（`openai-codex/gpt-5.6-terra`）、`hydrogen`（`antigravity-cli/gemini-4-hydrogen`）、`neon`（`antigravity-cli/gemini-4-neon`）、`helium`（`antigravity-cli/gemini-helium`） |
 | `/effort` | いまのモデルが受け付ける値（router のカタログどおり。Codex は `off`、`low`、`medium`、`high`、`xhigh`、`max`、Antigravity は `low` から `xhigh` まで） |
 
 - 変更は `config.json` の `model` と `effort` だけを書き換えて保存し、再起動なしで次のターンから効く。再起動しても残る。

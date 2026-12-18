@@ -10,7 +10,7 @@ use ioti_router::{Catalog, Effort, thinking};
 use crate::host::{Config, Shared};
 
 /// The names `/model` offers, the router's model they stand for, and the `manami login` of its provider.
-const MODELS: [(&str, &str, &str); 6] = [
+const MODELS: [(&str, &str, &str); 7] = [
     ("luna", "openai-codex/gpt-5.6-luna", "codex"),
     ("terra", "openai-codex/gpt-5.6-terra", "codex"),
     (
@@ -19,6 +19,7 @@ const MODELS: [(&str, &str, &str); 6] = [
         "antigravity-cli",
     ),
     ("neon", "antigravity-cli/gemini-4-neon", "antigravity-cli"),
+    ("helium", "antigravity-cli/gemini-helium", "antigravity-cli"),
     ("sonnet", "anthropic/claude-sonnet-5-5", "anthropic"),
     ("haiku", "anthropic/claude-haiku-5-5", "anthropic"),
 ];
@@ -41,7 +42,7 @@ fn shown(model: &str) -> &str {
 fn all_efforts(catalog: &Catalog) -> Vec<Effort> {
     let served: Vec<Effort> = MODELS
         .iter()
-        .take(4)
+        .take(5)
         .filter_map(|m| catalog.get(m.1))
         .flat_map(|m| catalog.efforts(&m))
         .collect();
@@ -436,7 +437,7 @@ mod tests {
         };
         assert_eq!(values(&cmds[0]), ["本体", "code", "smol"]);
         assert_eq!(cmds[0].options[1].name, "model");
-        assert_eq!(cmds[0].options[1].choices.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["luna", "terra", "hydrogen", "neon", "sonnet", "haiku"]);
+        assert_eq!(cmds[0].options[1].choices.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["luna", "terra", "hydrogen", "neon", "helium", "sonnet", "haiku"]);
         for (name, model_ref, _) in MODELS {
             let m = rig
                 .core
