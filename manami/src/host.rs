@@ -169,12 +169,18 @@ fn register_stdio_mcp(core: &Core, name: &str, script: &str, skill_name: &str, s
     Ok(())
 }
 
+/// The main conversation; linked to `all` on each call (`link_scope` is idempotent) because the database's backfill
+/// skips threads without a platform, and `conversation_search` reads only linked threads.
 fn main_thread(core: &Core) -> anyhow::Result<i64> {
-    if let Some(id) = core.db.setting::<i64>(MAIN_KEY)? {
-        return Ok(id);
-    }
-    let id = thread::create(core, None)?;
-    core.db.set_setting(MAIN_KEY, &id)?;
+    let id = match core.db.setting::<i64>(MAIN_KEY)? {
+        Some(id) => id,
+        None => {
+            let id = thread::create(core, None)?;
+            core.db.set_setting(MAIN_KEY, &id)?;
+            id
+        }
+    };
+    thread::link_scope(core, id, ioti_core::scopes::ScopeRef::ALL)?;
     Ok(id)
 }
 
@@ -225,6 +231,7 @@ impl Setup for Host {
         if existing.is_none() {
             thread::set_tools(core, id, None)?;
         }
+        thread::link_scope(core, id, ioti_core::scopes::ScopeRef::ALL)?;
         Ok(id)
     }
 
@@ -442,5 +449,46 @@ mod tests {
         thread::set_tools(&core, id, Some(&["web_search".into()])).unwrap();
         assert_eq!(host.channel_thread(&core, BOT, &channel, &[]).unwrap(), id);
         assert_eq!(thread::tools(&core, id).unwrap(), Some(vec!["web_search".into()]));
+    }
+
+    #[test]
+    fn conversations_are_linked_to_all_and_searchable_from_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        let settings = config(r#"{"model": "openai-codex/x"}"#).unwrap();
+        let host = Host { config: Arc::new(RwLock::new(settings)) };
+        let main = host.main_thread(&core, BOT).unwrap();
+        assert_eq!(host.main_thread(&core, BOT).unwrap(), main);
+        let general = thread::Channel { platform: "discord".into(), address: "1/2".into(), label: "#general".into() };
+        let other = thread::Channel { platform: "discord".into(), address: "1/3".into(), label: "#other".into() };
+        let a = host.channel_thread(&core, BOT, &general, &[]).unwrap();
+        let b = host.channel_thread(&core, BOT, &other, &[]).unwrap();
+        assert_eq!(host.channel_thread(&core, BOT, &general, &[]).unwrap(), a);
+        let linked: Vec<i64> = core.db.with(|c| {
+            let mut q = c.prepare("SELECT thread_id FROM thread_scopes WHERE scope_kind = 'all' AND scope_id = 0 ORDER BY thread_id")?;
+            let rows = q.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }).unwrap();
+        assert_eq!(linked, vec![main, a, b]);
+        for (id, word) in [(main, "maincanary"), (a, "generalcanary"), (b, "othercanary")] {
+            let msg = ioti_router::Message::User {
+                content: vec![ioti_router::Content::Text { text: word.into() }],
+                timestamp: ioti_core::now_ms(),
+            };
+            thread::append_input(&core, id, &msg, "human").unwrap();
+        }
+        for (id, channel) in [(main, None), (a, Some(&general)), (b, Some(&other))] {
+            let turn = ioti_core::tools::Turn { thread_id: id, channel, speakers: &[] };
+            let threads = thread::readable_threads(&core, &turn, None, None).unwrap();
+            assert_eq!(threads, vec![main, a, b]);
+            for (there, word) in [(main, "maincanary"), (a, "generalcanary"), (b, "othercanary")] {
+                let hits = thread::search_threads(&core, &threads, word, 10).unwrap();
+                assert_eq!(hits.iter().map(|h| h.thread_id).collect::<Vec<_>>(), vec![there], "{word} from {id}");
+            }
+        }
     }
 }
