@@ -4,16 +4,38 @@ use std::sync::{Arc, Mutex};
 
 use futures::{FutureExt, future::BoxFuture};
 use ioti_core::agent::{self, Attribution, LoopParams, Tool, ToolCx, ToolOutput};
+use ioti_core::tools::{Action, ToolGroup};
 use ioti_core::{Core, platform, thread};
 use ioti_router::{Content, Context, Message, StopReason, StreamOptions, SystemBlock, ToolDef};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::host::BOT;
 
-const NAMES: [&str; 4] = ["task_create", "task_list", "task_get", "task_cancel"];
+/// The actions of the `task` group, in the order of `NAMES`, and their lines in its description.
+const ACTIONS: [(&str, &str); 5] = [
+    (
+        "create",
+        "Delegate substantial work to a background agent. Its result reaches this channel and you by itself.",
+    ),
+    ("list", "List background tasks created in this conversation."),
+    ("get", "Get the status and result of a background task."),
+    (
+        "message",
+        "Send a follow-up instruction to a background task: a running one reads it next, a finished one resumes.",
+    ),
+    ("cancel", "Cancel a running background task."),
+];
+const NAMES: [&str; 5] = [
+    "task_create",
+    "task_list",
+    "task_get",
+    "task_message",
+    "task_cancel",
+];
 const AGENT_TOOLS: [&str; 10] = [
     "read",
     "write",
@@ -27,7 +49,13 @@ const AGENT_TOOLS: [&str; 10] = [
     "web_search",
 ];
 
-type Running = Arc<Mutex<HashMap<i64, CancellationToken>>>;
+/// A running task: its cancel token, and the queue of follow-up messages it reads after each agent run.
+struct Live {
+    cancel: CancellationToken,
+    inbox: mpsc::UnboundedSender<String>,
+}
+
+type Running = Arc<Mutex<HashMap<i64, Live>>>;
 
 #[derive(Serialize)]
 struct Task {
@@ -77,23 +105,45 @@ pub fn register(core: &Arc<Core>) -> anyhow::Result<()> {
         Ok(())
     })?;
     let running: Running = Arc::default();
+    // A list may allow the group by its actions or by their tool names (`task_create`, ...).
+    let members = (ACTIONS.iter())
+        .flat_map(|(a, _)| [a.to_string(), format!("task_{a}")])
+        .collect();
+    core.tools.register_group(
+        "task",
+        members,
+        Arc::new(
+            move |core: &Arc<Core>,
+                  turn: &ioti_core::tools::Turn<'_>|
+                  -> Option<Arc<dyn Tool>> {
+                let actions = (ACTIONS.iter())
+                    .zip(NAMES)
+                    .map(|(&(action, summary), name)| Action {
+                        action,
+                        summary,
+                        tool: Arc::new(TaskTool {
+                            name,
+                            core: core.clone(),
+                            owner: turn.thread_id,
+                            channel: turn.channel.cloned(),
+                            running: running.clone(),
+                        }),
+                    })
+                    .collect();
+                Some(Arc::new(ToolGroup::new(
+                    "task",
+                    "Background tasks: agents that carry out a request in their own conversation.",
+                    actions,
+                )))
+            },
+        ),
+    );
+    // `/tool add` takes only registered names, not the members of a group, so the old names are registered as
+    // tools no turn gets: lists may name them, and the group above narrows to them.
     for name in NAMES {
-        let running = running.clone();
         core.tools.register(
             name,
-            Arc::new(
-                move |core: &Arc<Core>,
-                      turn: &ioti_core::tools::Turn<'_>|
-                      -> Option<Arc<dyn Tool>> {
-                    Some(Arc::new(TaskTool {
-                        name,
-                        core: core.clone(),
-                        owner: turn.thread_id,
-                        channel: turn.channel.cloned(),
-                        running: running.clone(),
-                    }))
-                },
-            ),
+            Arc::new(|_: &Arc<Core>, _: &ioti_core::tools::Turn<'_>| -> Option<Arc<dyn Tool>> { None }),
         );
     }
     Ok(())
@@ -105,6 +155,18 @@ struct TaskTool {
     owner: i64,
     channel: Option<thread::Channel>,
     running: Running,
+}
+
+/// What a task's agent runs with, besides its messages.
+struct Job {
+    id: i64,
+    thread_id: i64,
+    owner: i64,
+    /// The platform and channel its result goes to.
+    target: (String, String),
+    workspace: PathBuf,
+    model: ioti_router::Model,
+    effort: Option<ioti_router::Effort>,
 }
 
 impl Tool for TaskTool {
@@ -121,6 +183,10 @@ impl Tool for TaskTool {
             "task_get" => (
                 "Get the status and result of a background task in this conversation.",
                 json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}),
+            ),
+            "task_message" => (
+                "Send a follow-up instruction to a background task in this conversation. A running task reads it after its current work; a finished, failed or cancelled task resumes with its history, and its new result is sent and noticed like the first.",
+                json!({"type":"object","properties":{"id":{"type":"integer"},"message":{"type":"string","description":"The instruction, including any context the agent needs."}},"required":["id","message"]}),
             ),
             _ => (
                 "Cancel a running background task in this conversation.",
@@ -144,6 +210,13 @@ impl Tool for TaskTool {
     }
 }
 
+fn user(text: &str) -> Message {
+    Message::User {
+        content: vec![Content::Text { text: text.into() }],
+        timestamp: ioti_core::now_ms(),
+    }
+}
+
 impl TaskTool {
     fn execute(&self, args: Value) -> anyhow::Result<Value> {
         match self.name {
@@ -153,88 +226,25 @@ impl TaskTool {
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| anyhow::anyhow!("request must be a nonempty string"))?;
-                let target = self
-                    .channel
-                    .as_ref()
-                    .map(|c| (c.platform.clone(), c.address.clone()))
-                    .or_else(|| {
-                        platform::main_reply_to(&self.core, BOT).map(|t| (t.platform, t.channel))
-                    })
-                    .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))?;
-                let setup = self.core.turn_setup(self.owner)?;
-                let workspace = setup.cwd.clone();
-                let role = match args.get("role") {
-                    None => "code",
-                    Some(Value::String(role)) if role == "code" || role == "smol" => role.as_str(),
-                    _ => anyhow::bail!("invalid role; available values: code, smol"),
-                };
-                let model_name = setup
-                    .roles
-                    .get(role)
-                    .and_then(|r| r.model.as_deref())
-                    .unwrap_or(&setup.model);
-                let model = self.core.catalog.get(model_name).ok_or_else(|| {
-                    anyhow::anyhow!("unknown model `{model_name}` for role `{role}`")
-                })?;
-                let effort = match args.get("effort") {
-                    Some(value) => Some(
-                        value
-                            .as_str()
-                            .and_then(ioti_router::Effort::parse)
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "invalid effort; available values: {}",
-                                    ioti_router::Effort::ALL.map(|e| e.as_str()).join(", ")
-                                )
-                            })?,
-                    ),
-                    None => setup.effort,
-                };
+                let target = self.target()?;
+                let (workspace, model, effort) = self.agent(&args)?;
                 let thread_id = thread::create(&self.core, None)?;
-                let msg = Message::User {
-                    content: vec![Content::Text {
-                        text: request.into(),
-                    }],
-                    timestamp: ioti_core::now_ms(),
-                };
+                let msg = user(request);
                 thread::append_input(&self.core, thread_id, &msg, "system")?;
                 let id = self.core.db.with(|c| {
                     c.execute("INSERT INTO manami_tasks (owner_thread, thread_id, request, status, created_at) VALUES (?1, ?2, ?3, 'running', ?4)", params![self.owner, thread_id, request, ioti_core::now_ms()])?;
                     Ok(c.last_insert_rowid())
                 })?;
-                let cancel = CancellationToken::new();
-                self.running.lock().unwrap().insert(id, cancel.clone());
-                let core = self.core.clone();
-                let owner = self.owner;
-                let running = self.running.clone();
-                self.core.spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(run(&core, id, thread_id, workspace, model, effort, cancel, msg))
-                        .catch_unwind().await.unwrap_or_else(|_| Err(anyhow::anyhow!("agent panicked")));
-                    let (status, text) = match result {
-                        Ok(text) => ("done", text),
-                        Err(e) => ("failed", format!("{e:#}")),
-                    };
-                    let changed = core.db.with(|c| Ok(c.execute("UPDATE manami_tasks SET status = ?1, result = ?2, finished_at = ?3 WHERE id = ?4 AND status = 'running'", params![status, text, ioti_core::now_ms(), id])?));
-                    running.lock().unwrap().remove(&id);
-                    match changed {
-                        Ok(1) => {
-                            let address = platform::Address { channel: target.1, reply_to: None };
-                            let message = format!("タスク #{id}（{status}）\n{text}");
-                            if let Err(e) = platform::send_text(&core, BOT, &target.0, &address, &message).await {
-                                tracing::error!("task {id} result delivery: {e:#}");
-                            }
-                            let notify = format!(
-                                "Background task #{id} finished ({status}). Its result below has already been sent to the chat automatically, so do not summarize, repeat or report it to the user. If it calls for follow-up work, do it quietly. If there is nothing to do, answer with only {} so nothing is sent to the chat.\n\nResult:\n{text}",
-                                ioti_core::channel::NO_REPLY
-                            );
-                            if let Err(e) = ioti_core::turns::enqueue(&core, owner, notify, None, 0) {
-                                tracing::error!("task {id} notice to thread {owner}: {e:#}");
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::error!("task {id} completion: {e:#}"),
-                    }
-                });
+                let job = Job {
+                    id,
+                    thread_id,
+                    owner: self.owner,
+                    target,
+                    workspace,
+                    model,
+                    effort,
+                };
+                self.start(&mut self.running.lock().unwrap(), job, vec![msg]);
                 Ok(json!({"id": id, "status": "running"}))
             }
             "task_list" => {
@@ -244,6 +254,51 @@ impl TaskTool {
                     Ok(tasks)
                 })?;
                 Ok(json!(tasks))
+            }
+            "task_message" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("id must be an integer"))?;
+                let message = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("message must be a nonempty string"))?;
+                // Held while the status is read and changed: a running task ends under this lock too (`settle`),
+                // so a message is either queued before it ends or resumes it after.
+                let mut running = self.running.lock().unwrap();
+                let (thread_id, status): (i64, String) = self.core.db.with(|c| Ok(c.query_row("SELECT thread_id, status FROM manami_tasks WHERE id = ?1 AND owner_thread = ?2", params![id, self.owner], |r| Ok((r.get(0)?, r.get(1)?))).optional()?))?.ok_or_else(|| anyhow::anyhow!("task not found"))?;
+                if status == "running" {
+                    let live = running
+                        .get(&id)
+                        .ok_or_else(|| anyhow::anyhow!("task is not running in this process"))?;
+                    live.inbox
+                        .send(message.into())
+                        .map_err(|_| anyhow::anyhow!("task is ending; send the message again"))?;
+                    return Ok(json!({"id": id, "status": "running", "queued": true}));
+                }
+                // A cancelled task stays here until its agent stops.
+                anyhow::ensure!(
+                    !running.contains_key(&id),
+                    "task is still stopping; send the message again shortly"
+                );
+                let target = self.target()?;
+                let (workspace, model, effort) = self.agent(&json!({}))?;
+                thread::append_input(&self.core, thread_id, &user(message), "system")?;
+                self.core.db.with(|c| Ok(c.execute("UPDATE manami_tasks SET status = 'running', finished_at = NULL WHERE id = ?1", [id])?))?;
+                let (_, messages) = thread::load_live(&self.core, thread_id)?;
+                let job = Job {
+                    id,
+                    thread_id,
+                    owner: self.owner,
+                    target,
+                    workspace,
+                    model,
+                    effort,
+                };
+                self.start(&mut running, job, messages);
+                Ok(json!({"id": id, "status": "running", "resumed": true}))
             }
             "task_get" | "task_cancel" => {
                 let id = args
@@ -256,8 +311,8 @@ impl TaskTool {
                     if changed == 0 {
                         anyhow::bail!("task not found or not running");
                     }
-                    if let Some(token) = running.get(&id) {
-                        token.cancel();
+                    if let Some(live) = running.get(&id) {
+                        live.cancel.cancel();
                     }
                 }
                 let task = self.core.db.with(|c| Ok(c.query_row("SELECT id, thread_id, request, status, result, created_at, finished_at FROM manami_tasks WHERE id = ?1 AND owner_thread = ?2", params![id, self.owner], row).optional()?))?.ok_or_else(|| anyhow::anyhow!("task not found"))?;
@@ -265,6 +320,153 @@ impl TaskTool {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// The platform and channel a task's result goes to: this channel, else the main one.
+    fn target(&self) -> anyhow::Result<(String, String)> {
+        self.channel
+            .as_ref()
+            .map(|c| (c.platform.clone(), c.address.clone()))
+            .or_else(|| platform::main_reply_to(&self.core, BOT).map(|t| (t.platform, t.channel)))
+            .ok_or_else(|| anyhow::anyhow!("no channel to send the result to"))
+    }
+
+    /// The workspace, model and effort of a task's agent, from `role` and `effort` in `args`.
+    fn agent(
+        &self,
+        args: &Value,
+    ) -> anyhow::Result<(PathBuf, ioti_router::Model, Option<ioti_router::Effort>)> {
+        let setup = self.core.turn_setup(self.owner)?;
+        let role = match args.get("role") {
+            None => "code",
+            Some(Value::String(role)) if role == "code" || role == "smol" => role.as_str(),
+            _ => anyhow::bail!("invalid role; available values: code, smol"),
+        };
+        let model_name = setup
+            .roles
+            .get(role)
+            .and_then(|r| r.model.as_deref())
+            .unwrap_or(&setup.model);
+        let model =
+            self.core.catalog.get(model_name).ok_or_else(|| {
+                anyhow::anyhow!("unknown model `{model_name}` for role `{role}`")
+            })?;
+        let effort = match args.get("effort") {
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .and_then(ioti_router::Effort::parse)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid effort; available values: {}",
+                            ioti_router::Effort::ALL.map(|e| e.as_str()).join(", ")
+                        )
+                    })?,
+            ),
+            None => setup.effort,
+        };
+        Ok((setup.cwd.clone(), model, effort))
+    }
+
+    /// Runs `job` in the background from `messages`, as an entry of `running` (locked by the caller).
+    fn start(&self, running: &mut HashMap<i64, Live>, job: Job, messages: Vec<Message>) {
+        let cancel = CancellationToken::new();
+        let (inbox, queue) = mpsc::unbounded_channel();
+        running.insert(
+            job.id,
+            Live {
+                cancel: cancel.clone(),
+                inbox,
+            },
+        );
+        let core = self.core.clone();
+        let running = self.running.clone();
+        self.core
+            .spawn(drive(core, running, job, messages, cancel, queue));
+    }
+}
+
+/// How an agent run of a task ended.
+enum Settled {
+    /// A message queued while it ran: the agent goes on with it.
+    Next(String),
+    /// The task ended; true when its row changed (it was not cancelled meanwhile).
+    Ended(bool),
+}
+
+/// Ends task `id` with `status` and `text`, unless it is done, not cancelled, and a message was queued while the
+/// agent ran. Under the lock of `running`, which `task_message` holds too, so no message is left in the queue.
+fn settle(
+    core: &Core,
+    running: &Running,
+    queue: &mut mpsc::UnboundedReceiver<String>,
+    id: i64,
+    status: &str,
+    text: &str,
+) -> anyhow::Result<Settled> {
+    let mut running = running.lock().unwrap();
+    let cancelled = running.get(&id).is_none_or(|l| l.cancel.is_cancelled());
+    if status == "done"
+        && !cancelled
+        && let Ok(next) = queue.try_recv()
+    {
+        return Ok(Settled::Next(next));
+    }
+    running.remove(&id);
+    let changed = core.db.with(|c| Ok(c.execute("UPDATE manami_tasks SET status = ?1, result = ?2, finished_at = ?3 WHERE id = ?4 AND status = 'running'", params![status, text, ioti_core::now_ms(), id])?))?;
+    Ok(Settled::Ended(changed == 1))
+}
+
+/// Runs a task's agent until it ends, then sends the result to its channel and notices its owner.
+async fn drive(
+    core: Arc<Core>,
+    running: Running,
+    job: Job,
+    mut messages: Vec<Message>,
+    cancel: CancellationToken,
+    mut queue: mpsc::UnboundedReceiver<String>,
+) {
+    let id = job.id;
+    let (status, text) = loop {
+        let result = std::panic::AssertUnwindSafe(run(&core, &job, &mut messages, &cancel))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("agent panicked")));
+        let (status, text) = match result {
+            Ok(text) => ("done", text),
+            Err(e) => ("failed", format!("{e:#}")),
+        };
+        match settle(&core, &running, &mut queue, id, status, &text) {
+            Ok(Settled::Next(next)) => {
+                let msg = user(&next);
+                if let Err(e) = thread::append_input(&core, job.thread_id, &msg, "system") {
+                    tracing::error!("task {id} follow-up message: {e:#}");
+                }
+                messages.push(msg);
+            }
+            Ok(Settled::Ended(true)) => break (status, text),
+            Ok(Settled::Ended(false)) => return,
+            Err(e) => {
+                tracing::error!("task {id} completion: {e:#}");
+                return;
+            }
+        }
+    };
+    let (platform_name, channel) = job.target;
+    let address = platform::Address {
+        channel,
+        reply_to: None,
+    };
+    let message = format!("タスク #{id}（{status}）\n{text}");
+    if let Err(e) = platform::send_text(&core, BOT, &platform_name, &address, &message).await {
+        tracing::error!("task {id} result delivery: {e:#}");
+    }
+    let notify = format!(
+        "Background task #{id} finished ({status}). Its result below has already been sent to the chat automatically, so do not summarize, repeat or report it to the user. If it calls for follow-up work, do it quietly. If there is nothing to do, answer with only {} so nothing is sent to the chat.\n\nResult:\n{text}",
+        ioti_core::channel::NO_REPLY
+    );
+    if let Err(e) = ioti_core::turns::enqueue(&core, job.owner, notify, None, 0) {
+        tracing::error!("task {id} notice to thread {}: {e:#}", job.owner);
     }
 }
 
@@ -312,18 +514,15 @@ fn system_prompt(id: i64, cwd: &Path, data_dir: &Path) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One agent run of `job` over `messages`, which it extends with the run's messages. Returns the last answer.
 async fn run(
     core: &Arc<Core>,
-    id: i64,
-    thread_id: i64,
-    workspace: PathBuf,
-    model: ioti_router::Model,
-    effort: Option<ioti_router::Effort>,
-    cancel: CancellationToken,
-    msg: Message,
+    job: &Job,
+    messages: &mut Vec<Message>,
+    cancel: &CancellationToken,
 ) -> anyhow::Result<String> {
-    let cwd = task_dir(&workspace, id);
+    let (id, thread_id) = (job.id, job.thread_id);
+    let cwd = task_dir(&job.workspace, id);
     std::fs::create_dir_all(&cwd)?;
     let turn = ioti_core::tools::Turn {
         thread_id,
@@ -338,21 +537,21 @@ async fn run(
                 .ok_or_else(|| anyhow::anyhow!("missing tool {name}"))
         })
         .collect::<anyhow::Result<_>>()?;
-    let mut ctx = Context { system: vec![SystemBlock { text: system_prompt(id, &cwd, &core.data_dir), cache: None }], messages: vec![msg], tools: agent::tool_defs(&tools) };
+    let mut ctx = Context { system: vec![SystemBlock { text: system_prompt(id, &cwd, &core.data_dir), cache: None }], messages: std::mem::take(messages), tools: agent::tool_defs(&tools) };
     let params = LoopParams {
         llm: core.llm.clone(),
-        model,
+        model: job.model.clone(),
         tools,
         opts: StreamOptions {
             session_id: Some(format!("thread-{thread_id}")),
-            reasoning: effort,
+            reasoning: job.effort,
             ..Default::default()
         },
         max_steps: 200,
         tool_cx: ToolCx {
             thread_id,
             cwd,
-            cancel,
+            cancel: cancel.clone(),
             spill_dir: None,
             model: None,
         },
@@ -362,10 +561,11 @@ async fn run(
         },
         slot: None,
     };
-    let stop = agent::run(core, thread_id, &mut ctx, &params).await?;
+    let stop = agent::run(core, thread_id, &mut ctx, &params).await;
+    *messages = ctx.messages;
+    let stop = stop?;
     anyhow::ensure!(stop == StopReason::Stop, "agent stopped with {stop:?}");
-    let result = ctx
-        .messages
+    let result = messages
         .iter()
         .rev()
         .find_map(|m| match m {
@@ -623,16 +823,14 @@ mod tests {
     }
     #[tokio::test]
     async fn registration_and_slash_tool_add() {
-        let (_dir, core, owner, _) = setup(Arc::new(ScriptedLlm::new([])));
+        let (dir, core, owner, _) = setup(Arc::new(ScriptedLlm::new([])));
         recover(&core).unwrap();
         let turn = Turn {
             thread_id: owner,
             channel: None,
             speakers: &[],
         };
-        for name in NAMES {
-            assert!(core.tools.make(name, &core, &turn).is_none());
-        }
+        assert!(core.tools.make("task", &core, &turn).is_none());
         let no_table: bool = core
             .db
             .with(|c| {
@@ -646,11 +844,29 @@ mod tests {
         assert!(!no_table);
         register(&core).unwrap();
         for name in NAMES {
-            assert!(core.tools.make(name, &core, &turn).is_some());
+            assert!(core.tools.make(name, &core, &turn).is_none());
         }
+        let group = core.tools.make("task", &core, &turn).unwrap();
+        assert_eq!(group.def().name, "task");
+        let actions = |core: &Arc<Core>| -> Vec<String> {
+            let allowed = ioti_core::tools::lists::allowed(core, &turn).unwrap();
+            let tools = core.tools.for_turn(core, &turn, &allowed);
+            let Some(task) = tools.iter().find(|t| t.def().name == "task") else {
+                return Vec::new();
+            };
+            let description = task.def().description;
+            ACTIONS
+                .iter()
+                .filter(|(a, _)| description.contains(&format!("- {a}: ")))
+                .map(|(a, _)| a.to_string())
+                .collect()
+        };
+        assert_eq!(actions(&core), ["create", "list", "get", "message", "cancel"]);
         let scope = ScopeRef::new(scopes::THREAD, owner);
-        ioti_core::tools::lists::set(&core, scope, Some(&[])).unwrap();
         let cx = ioti_core::slash::CommandCx::owner_in(owner);
+        // The old tool names still allow their actions, and only those.
+        ioti_core::tools::lists::set(&core, scope, Some(&[])).unwrap();
+        assert!(actions(&core).is_empty());
         ioti_core::slash::run_in_channel(
             &core,
             &cx,
@@ -660,12 +876,37 @@ mod tests {
         .unwrap()
         .unwrap();
         let list = ioti_core::tools::lists::get(&core, scope).unwrap().unwrap();
-        for name in NAMES {
+        for name in ["task_create", "task_list", "task_get", "task_cancel"] {
             assert!(list.contains(&name.to_string()));
         }
         for name in AGENT_TOOLS {
             assert!(!list.contains(&name.to_string()));
         }
+        assert_eq!(actions(&core), ["create", "list", "get", "cancel"]);
+        // An action name narrows the group as well.
+        ioti_core::tools::lists::set(&core, scope, Some(&["message".into()])).unwrap();
+        assert_eq!(actions(&core), ["message"]);
+        // The group name allows every action.
+        ioti_core::tools::lists::set(&core, scope, Some(&[])).unwrap();
+        ioti_core::slash::run_in_channel(&core, &cx, "/tool add task")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ioti_core::tools::lists::get(&core, scope).unwrap().unwrap(),
+            ["task"]
+        );
+        assert_eq!(actions(&core), ["create", "list", "get", "message", "cancel"]);
+        let cx = ToolCx {
+            thread_id: owner,
+            cwd: dir.path().into(),
+            cancel: CancellationToken::new(),
+            spill_dir: None,
+            model: None,
+        };
+        let out = group.call(json!({"action":"list"}), &cx).await;
+        assert!(!out.is_error);
+        assert!(matches!(&out.content[0], Content::Text { text } if text == "[]"));
     }
 
     #[tokio::test]
@@ -692,7 +933,7 @@ mod tests {
             channel: Some(&channel),
             speakers: &[],
         };
-        let create = core.tools.make("task_create", &core, &turn).unwrap();
+        let create = core.tools.make("task", &core, &turn).unwrap();
         let cx = ToolCx {
             thread_id: owner,
             cwd: dir.path().into(),
@@ -700,7 +941,7 @@ mod tests {
             spill_dir: None,
             model: None,
         };
-        let out = create.call(json!({"request":"perform work"}), &cx).await;
+        let out = create.call(json!({"action":"create","args":{"request":"perform work"}}), &cx).await;
         assert!(!out.is_error);
         let Content::Text { text } = &out.content[0] else {
             panic!("expected text")
@@ -770,7 +1011,7 @@ mod tests {
             .unwrap();
         t.name = "task_cancel";
         assert_eq!(t.execute(json!({"id":id})).unwrap()["status"], "cancelled");
-        assert!(running.lock().unwrap()[&id].is_cancelled());
+        assert!(running.lock().unwrap()[&id].cancel.is_cancelled());
         assert!(t.execute(json!({"id":id})).is_err());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(fake.0.lock().unwrap().is_empty());
@@ -834,7 +1075,7 @@ mod tests {
             ScriptedLlm::text(NO_REPLY),
             ScriptedLlm::text(OPS),
             ScriptedLlm::text("second done"),
-            ScriptedLlm::tool_call("call1", "task_get", json!({"id":2})),
+            ScriptedLlm::tool_call("call1", "task", json!({"action":"get","args":{"id":2}})),
             ScriptedLlm::text(NO_REPLY),
             ScriptedLlm::text(OPS),
         ]));
@@ -897,7 +1138,142 @@ mod tests {
                     && notice.contains(NO_REPLY)
             );
         }
-        assert!(messages.iter().any(|m| matches!(m, Message::ToolResult { tool_name, is_error: false, .. } if tool_name == "task_get")));
+        assert!(messages.iter().any(|m| matches!(m, Message::ToolResult { tool_name, is_error: false, .. } if tool_name == "task")));
+    }
+
+    fn texts(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(thread::visible_text).collect()
+    }
+
+    #[tokio::test]
+    async fn message_resumes_a_finished_task_with_its_history() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("first done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+            ScriptedLlm::text("second done"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, owner, fake) = setup(llm.clone());
+        register(&core).unwrap();
+        let create = tool(&core, owner, "task_create");
+        let mut message = tool(&core, owner, "task_message");
+        message.running = create.running.clone();
+        let id = create.execute(json!({"request":"work"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        eventually(|| !fake.0.lock().unwrap().is_empty() && llm.seen.lock().unwrap().len() >= 3)
+            .await;
+        for args in [
+            json!({"id":id}),
+            json!({"id":id, "message":" "}),
+            json!({"message":"x"}),
+            json!({"id":id + 100, "message":"x"}),
+        ] {
+            assert!(message.execute(args).is_err());
+        }
+        assert!(
+            tool(&core, owner + 100, "task_message")
+                .execute(json!({"id":id, "message":"x"}))
+                .is_err()
+        );
+        let out = message
+            .execute(json!({"id":id, "message":"now the rest"}))
+            .unwrap();
+        assert_eq!(out, json!({"id": id, "status": "running", "resumed": true}));
+        let task = tool(&core, owner, "task_get").execute(json!({"id":id})).unwrap();
+        assert_eq!(task["status"], "running");
+        assert!(task["finished_at"].is_null());
+        eventually(|| fake.0.lock().unwrap().len() >= 2 && llm.seen.lock().unwrap().len() >= 6)
+            .await;
+        let task = tool(&core, owner, "task_get").execute(json!({"id":id})).unwrap();
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["result"], "second done");
+        assert!(task["finished_at"].is_i64());
+        assert!(create.running.lock().unwrap().is_empty());
+        assert_eq!(
+            texts(&llm.seen.lock().unwrap()[3].messages),
+            ["work", "first done", "now the rest"]
+        );
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(sent[1].0.channel, "1/123");
+        assert!(sent[1].1.contains("second done"));
+        let (_, messages) = thread::load_live(&core, owner).unwrap();
+        assert!(texts(&messages).iter().any(|t| t.contains(&format!("Background task #{id} finished (done)")) && t.contains("second done")));
+    }
+
+    #[tokio::test]
+    async fn message_resumes_a_cancelled_task_once_it_stopped() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("resumed"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, owner, fake) = setup(llm.clone());
+        register(&core).unwrap();
+        let mut t = tool(&core, owner, "task_create");
+        let id = t.execute(json!({"request":"work"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        t.name = "task_cancel";
+        t.execute(json!({"id":id})).unwrap();
+        t.name = "task_message";
+        let error = t
+            .execute(json!({"id":id, "message":"go on"}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("still stopping"));
+        eventually(|| t.running.lock().unwrap().is_empty()).await;
+        assert!(llm.seen.lock().unwrap().is_empty());
+        assert_eq!(
+            t.execute(json!({"id":id, "message":"go on"})).unwrap()["resumed"],
+            true
+        );
+        eventually(|| !fake.0.lock().unwrap().is_empty() && llm.seen.lock().unwrap().len() >= 3)
+            .await;
+        t.name = "task_get";
+        let task = t.execute(json!({"id":id})).unwrap();
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["result"], "resumed");
+        assert_eq!(texts(&llm.seen.lock().unwrap()[0].messages).last().unwrap(), "go on");
+    }
+
+    #[tokio::test]
+    async fn message_to_a_running_task_is_read_after_its_current_work() {
+        let llm = Arc::new(ScriptedLlm::new([
+            ScriptedLlm::text("first"),
+            ScriptedLlm::text("second"),
+            ScriptedLlm::text(NO_REPLY),
+            ScriptedLlm::text(OPS),
+        ]));
+        let (_dir, core, owner, fake) = setup(llm.clone());
+        register(&core).unwrap();
+        let mut t = tool(&core, owner, "task_create");
+        let id = t.execute(json!({"request":"work"})).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        t.name = "task_message";
+        assert_eq!(
+            t.execute(json!({"id":id, "message":"and then this"}))
+                .unwrap(),
+            json!({"id": id, "status": "running", "queued": true})
+        );
+        eventually(|| !fake.0.lock().unwrap().is_empty() && llm.seen.lock().unwrap().len() >= 4)
+            .await;
+        t.name = "task_get";
+        let task = t.execute(json!({"id":id})).unwrap();
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["result"], "second");
+        assert_eq!(
+            texts(&llm.seen.lock().unwrap()[1].messages),
+            ["work", "first", "and then this"]
+        );
+        let (_, messages) = thread::load_live(&core, task["thread_id"].as_i64().unwrap()).unwrap();
+        assert_eq!(texts(&messages), ["work", "first", "and then this", "second"]);
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains("second"));
     }
 
     #[test]
