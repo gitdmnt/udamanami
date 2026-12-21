@@ -9,9 +9,9 @@ description = "うだまなみ on ioti-core: the Discord bot as a host of ioti-c
 
 # ioti-core is pinned to a commit of https://github.com/gitdmnt/ioti-core.
 [dependencies]
-ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "bd37a8c66723d422ccfdd793681d392314607757" }
-ioti-discord = { git = "https://github.com/gitdmnt/ioti-core", rev = "bd37a8c66723d422ccfdd793681d392314607757" }
-ioti-router = { git = "https://github.com/gitdmnt/ioti-core", rev = "bd37a8c66723d422ccfdd793681d392314607757" }
+ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "7e8ad949133f1fc361ae8c6c7b8e2a75acb4fab9" }
+ioti-discord = { git = "https://github.com/gitdmnt/ioti-core", rev = "7e8ad949133f1fc361ae8c6c7b8e2a75acb4fab9" }
+ioti-router = { git = "https://github.com/gitdmnt/ioti-core", rev = "7e8ad949133f1fc361ae8c6c7b8e2a75acb4fab9" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -30,5 +30,5 @@ rand_distr = "0.5.1"
 strum = { version = "0.27.1", features = ["derive"] }
 
 [dev-dependencies]
-ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "bd37a8c66723d422ccfdd793681d392314607757", features = ["testutil"] }
+ioti-core = { git = "https://github.com/gitdmnt/ioti-core", rev = "7e8ad949133f1fc361ae8c6c7b8e2a75acb4fab9", features = ["testutil"] }
 tempfile = "3"
