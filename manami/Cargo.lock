@@ -2425,7 +2425,7 @@ checksum = "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
 [[package]]
 name = "ioti-core"
 version = "0.1.0"
-source = "git+https://github.com/gitdmnt/ioti-core?rev=982ccb86e1d6b111ee0f0cf61403d7eaf579146a#982ccb86e1d6b111ee0f0cf61403d7eaf579146a"
+source = "git+https://github.com/gitdmnt/ioti-core?rev=0949bfb56889c50114b4ae7f087cffb8959ee8b8#0949bfb56889c50114b4ae7f087cffb8959ee8b8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2457,7 +2457,7 @@ dependencies = [
 [[package]]
 name = "ioti-discord"
 version = "0.1.0"
-source = "git+https://github.com/gitdmnt/ioti-core?rev=982ccb86e1d6b111ee0f0cf61403d7eaf579146a#982ccb86e1d6b111ee0f0cf61403d7eaf579146a"
+source = "git+https://github.com/gitdmnt/ioti-core?rev=0949bfb56889c50114b4ae7f087cffb8959ee8b8#0949bfb56889c50114b4ae7f087cffb8959ee8b8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2481,7 +2481,7 @@ dependencies = [
 [[package]]
 name = "ioti-platform"
 version = "0.1.0"
-source = "git+https://github.com/gitdmnt/ioti-core?rev=982ccb86e1d6b111ee0f0cf61403d7eaf579146a#982ccb86e1d6b111ee0f0cf61403d7eaf579146a"
+source = "git+https://github.com/gitdmnt/ioti-core?rev=0949bfb56889c50114b4ae7f087cffb8959ee8b8#0949bfb56889c50114b4ae7f087cffb8959ee8b8"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2503,7 +2503,7 @@ dependencies = [
 [[package]]
 name = "ioti-router"
 version = "0.1.0"
-source = "git+https://github.com/gitdmnt/ioti-core?rev=982ccb86e1d6b111ee0f0cf61403d7eaf579146a#982ccb86e1d6b111ee0f0cf61403d7eaf579146a"
+source = "git+https://github.com/gitdmnt/ioti-core?rev=0949bfb56889c50114b4ae7f087cffb8959ee8b8#0949bfb56889c50114b4ae7f087cffb8959ee8b8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2531,7 +2531,7 @@ dependencies = [
 [[package]]
 name = "ioti-web"
 version = "0.1.0"
-source = "git+https://github.com/gitdmnt/ioti-core?rev=982ccb86e1d6b111ee0f0cf61403d7eaf579146a#982ccb86e1d6b111ee0f0cf61403d7eaf579146a"
+source = "git+https://github.com/gitdmnt/ioti-core?rev=0949bfb56889c50114b4ae7f087cffb8959ee8b8#0949bfb56889c50114b4ae7f087cffb8959ee8b8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
