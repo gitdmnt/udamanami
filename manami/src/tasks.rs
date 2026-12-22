@@ -508,7 +508,9 @@ fn system_prompt(id: i64, cwd: &Path, data_dir: &Path) -> String {
          A file you write anywhere else under the data directory, or in a directory you did not create there, is invisible to it.\n\
          A skill is a directory with a `SKILL.md`. One written under your working directory (for example `skills/<name>/`) is not loaded by anyone. \
          To make a skill available to every agent, write it at the absolute path {skills}/<name>/SKILL.md.\n\
-         End your report with the path of every file you created or changed, as `tasks/{id}/...` for files in your working directory and as an absolute path for the others.",
+         End your report with the path of every file you created or changed, as `tasks/{id}/...` for files in your working directory and as an absolute path for the others.\n\
+         `bash` runs in a sandbox: `/work` is your working directory, `/parent-work` is the asking agent's workspace (read-only; files the user attached are in `/parent-work/.user_uploaded/`), \
+         `/skills` and `/mcp` are writable ({skills} is `/skills` there), `/skills-bundled` and `/tool-outputs` are read-only.",
         cwd = cwd.display(),
         skills = data_dir.join("skills").display(),
     )
@@ -1286,6 +1288,7 @@ mod tests {
         assert!(prompt.starts_with("You are a background agent."));
         assert!(prompt.contains("tasks/10/"));
         assert!(prompt.contains(&dir.path().join("skills").display().to_string()));
+        assert!(prompt.contains("`/parent-work/.user_uploaded/`"));
     }
 
     #[test]
