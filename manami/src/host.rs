@@ -190,7 +190,11 @@ impl Setup for Host {
         Ok(TurnSetup {
             name: c.name.clone(),
             title: String::new(),
-            role_prompt: String::new(),
+            role_prompt: "`bash` runs in a podman sandbox: `/work` is your working directory, `/skills` and `/mcp` are writable, \
+                          `/skills-bundled` and `/tool-outputs` (this conversation's spilled tool outputs) are read-only. \
+                          Discord attachments are saved automatically under `.user_uploaded/` in your working directory; \
+                          the message line names the saved file."
+                .to_string(),
             model: c.model.clone(),
             effort: c.effort,
             roles: c.roles.clone(),
