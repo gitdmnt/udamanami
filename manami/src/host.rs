@@ -103,6 +103,9 @@ pub fn register(core: &Arc<Core>, config: Config) {
     if let Err(e) = register_voisona(core) {
         tracing::warn!("OpenVoiSona setup: {e:#}");
     }
+    if let Err(e) = register_open25ch(core) {
+        tracing::warn!("open25ch setup: {e:#}");
+    }
     if let Err(e) = write_new(&skill_path(core, "self-extension"), include_str!("../self-extension/SKILL.md")) {
         tracing::warn!("self-extension skill: {e:#}");
     }
@@ -129,6 +132,21 @@ fn register_voisona(core: &Core) -> anyhow::Result<()> {
     register_stdio_mcp(core, "voisona", include_str!("../voisona_mcp.py"), "voisona-speech", include_str!("../voisona-speech/SKILL.md"))
 }
 
+/// Registers おーぷん2.5ちゃんねる for bot 0 as the HTTP MCP server `open25ch`, without a token, and writes its skill
+/// when it is missing.
+fn register_open25ch(core: &Core) -> anyhow::Result<()> {
+    write_new(&skill_path(core, "open25ch"), include_str!("../open25ch/SKILL.md"))?;
+    upsert_mcp_server(core, ioti_core::mcp_config::ServerConfig {
+        name: "open25ch".into(),
+        bot_ids: vec![0],
+        connection: ioti_core::mcp_config::Connection::Http {
+            url: "https://open25ch.udama.net/mcp".into(),
+            token: None,
+            oauth: None,
+        },
+    })
+}
+
 fn skill_path(core: &Core, name: &str) -> PathBuf {
     core.data_dir.join("skills").join(name).join("SKILL.md")
 }
@@ -150,8 +168,7 @@ fn register_stdio_mcp(core: &Core, name: &str, script: &str, skill_name: &str, s
     let server = core.data_dir.join("mcp").join(format!("{name}_mcp.py"));
     write_new(&server, script)?;
     write_new(&skill_path(core, skill_name), skill_text)?;
-    let mut config: ioti_core::mcp_config::Config = core.db.setting(ioti_core::mcp_config::KEY)?.unwrap_or_default();
-    let entry = ioti_core::mcp_config::ServerConfig {
+    upsert_mcp_server(core, ioti_core::mcp_config::ServerConfig {
         name: name.into(),
         bot_ids: vec![0],
         connection: ioti_core::mcp_config::Connection::Stdio {
@@ -159,7 +176,12 @@ fn register_stdio_mcp(core: &Core, name: &str, script: &str, skill_name: &str, s
             args: vec![server.to_string_lossy().into_owned(), core.data_dir.join("work").to_string_lossy().into_owned()],
             env: Default::default(),
         },
-    };
+    })
+}
+
+/// Puts `entry` into the MCP settings, replacing an earlier server of its name and keeping the rest.
+fn upsert_mcp_server(core: &Core, entry: ioti_core::mcp_config::ServerConfig) -> anyhow::Result<()> {
+    let mut config: ioti_core::mcp_config::Config = core.db.setting(ioti_core::mcp_config::KEY)?.unwrap_or_default();
     if let Some(existing) = config.servers.iter_mut().find(|s| s.name == entry.name) {
         *existing = entry;
     } else {
@@ -355,6 +377,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited");
         let actual: serde_json::Value = core.db.setting(ioti_core::mcp_config::KEY).unwrap().unwrap();
         assert_eq!(actual["servers"][0]["connection"]["args"][0], server.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn open25ch_is_an_http_server_without_a_token_and_keeps_other_mcp_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open_in_memory(
+            dir.path().to_path_buf(),
+            Arc::new(ioti_router::ScriptedLlm::new([])),
+            Arc::new(ioti_router::Catalog::from_models(vec![])),
+        ).unwrap();
+        let original = serde_json::json!({"servers": [{"name": "other", "bot_ids": [9], "connection": {"transport": "http", "url": "http://localhost:1234", "token": null}}], "projects": []});
+        core.db.set_setting(ioti_core::mcp_config::KEY, &original).unwrap();
+        register_open25ch(&core).unwrap();
+        let skill = dir.path().join("skills/open25ch/SKILL.md");
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), include_str!("../open25ch/SKILL.md"));
+        std::fs::write(&skill, "edited").unwrap();
+        register_open25ch(&core).unwrap();
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited");
+        let actual: serde_json::Value = core.db.setting(ioti_core::mcp_config::KEY).unwrap().unwrap();
+        let servers = actual["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0], original["servers"][0]);
+        assert_eq!(servers[1]["name"], "open25ch");
+        assert_eq!(servers[1]["bot_ids"], serde_json::json!([0]));
+        assert_eq!(servers[1]["connection"], serde_json::json!({"transport": "http", "url": "https://open25ch.udama.net/mcp", "token": null}));
     }
 
     #[test]
